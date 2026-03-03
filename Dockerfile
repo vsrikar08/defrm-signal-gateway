@@ -6,7 +6,7 @@ FROM oven/bun:1
 
 # Install Java (required by signal-cli) and wget
 RUN apt-get update && apt-get install -y \
-    openjdk-17-jre-headless \
+    openjdk-21-jre-headless \
     wget \
     && rm -rf /var/lib/apt/lists/*
 
