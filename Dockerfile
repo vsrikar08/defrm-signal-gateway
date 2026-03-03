@@ -11,17 +11,17 @@ RUN apt-get update && apt-get install -y \
     jq \
     && rm -rf /var/lib/apt/lists/*
 
-# Install latest signal-cli from GitHub releases
-RUN VERSION=$(curl -fsSL \
+# Install latest signal-cli — get actual download URL from GitHub API assets
+RUN DOWNLOAD_URL=$(curl -fsSL \
         -H "Accept: application/vnd.github+json" \
         "https://api.github.com/repos/AsamK/signal-cli/releases/latest" \
-        | jq -r '.tag_name' | tr -d 'v') \
-    && echo "Installing signal-cli v${VERSION}" \
-    && curl -fsSL -o signal-cli.tar.gz \
-        "https://github.com/AsamK/signal-cli/releases/download/v${VERSION}/signal-cli-${VERSION}-Linux.tar.gz" \
+        | jq -r '.assets[] | select(.name | (contains("Linux") and endswith(".tar.gz"))) | .browser_download_url' \
+        | head -1) \
+    && echo "Downloading: ${DOWNLOAD_URL}" \
+    && curl -fsSL -o signal-cli.tar.gz "${DOWNLOAD_URL}" \
     && tar -xzf signal-cli.tar.gz -C /opt/ \
-    && mv "/opt/signal-cli-${VERSION}" /opt/signal-cli \
-    && ln -s /opt/signal-cli/bin/signal-cli /usr/local/bin/signal-cli \
+    && SIGNAL_DIR=$(ls /opt/ | grep signal-cli | head -1) \
+    && ln -s "/opt/${SIGNAL_DIR}/bin/signal-cli" /usr/local/bin/signal-cli \
     && rm signal-cli.tar.gz
 
 WORKDIR /app
