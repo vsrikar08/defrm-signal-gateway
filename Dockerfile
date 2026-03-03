@@ -4,18 +4,20 @@
 
 FROM oven/bun:1
 
-# Install Java (required by signal-cli) and wget
+# Install Java (required by signal-cli), wget, and jq (for GitHub API parsing)
 RUN apt-get update && apt-get install -y \
     openjdk-21-jre-headless \
     wget \
+    jq \
     && rm -rf /var/lib/apt/lists/*
 
-# Install signal-cli
-ARG SIGNAL_CLI_VERSION=0.13.4
-RUN wget -q "https://github.com/AsamK/signal-cli/releases/download/v${SIGNAL_CLI_VERSION}/signal-cli-${SIGNAL_CLI_VERSION}-Linux.tar.gz" \
-    && tar -xzf "signal-cli-${SIGNAL_CLI_VERSION}-Linux.tar.gz" -C /opt/ \
-    && ln -s "/opt/signal-cli-${SIGNAL_CLI_VERSION}/bin/signal-cli" /usr/local/bin/signal-cli \
-    && rm "signal-cli-${SIGNAL_CLI_VERSION}-Linux.tar.gz"
+# Install latest signal-cli automatically from GitHub releases
+RUN VERSION=$(wget -qO- "https://api.github.com/repos/AsamK/signal-cli/releases/latest" \
+        | jq -r '.tag_name' | tr -d 'v') \
+    && wget -q "https://github.com/AsamK/signal-cli/releases/download/v${VERSION}/signal-cli-${VERSION}-Linux.tar.gz" \
+    && tar -xzf "signal-cli-${VERSION}-Linux.tar.gz" -C /opt/ \
+    && ln -s "/opt/signal-cli-${VERSION}/bin/signal-cli" /usr/local/bin/signal-cli \
+    && rm "signal-cli-${VERSION}-Linux.tar.gz"
 
 WORKDIR /app
 
