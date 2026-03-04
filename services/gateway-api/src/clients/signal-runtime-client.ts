@@ -6,6 +6,7 @@ const MIN_PER_ATTEMPT_TIMEOUT_MS = 250;
 const CHECK_PATH = "/api/v1/check";
 const RPC_PATH = "/api/v1/rpc";
 const JSON_RPC_VERSION = "2.0";
+const E164_PATTERN = /^\+[1-9]\d{1,14}$/;
 
 export interface SignalRuntimeHealthClient {
   check(): Promise<{ ok: boolean; latencyMs: number }>;
@@ -16,8 +17,14 @@ export interface StartLinkInput {
   accountHintE164?: string;
 }
 
+export interface FinishLinkInput {
+  deviceLinkUri: string;
+  deviceName: string;
+}
+
 export interface SignalRuntimeClient extends SignalRuntimeHealthClient {
   startLink(input: StartLinkInput): Promise<{ deviceLinkUri: string }>;
+  finishLink(input: FinishLinkInput): Promise<{ e164: string; externalAccountRef?: string }>;
 }
 
 interface HttpSignalRuntimeClientConfig {
@@ -167,6 +174,67 @@ export class HttpSignalRuntimeClient implements SignalRuntimeClient {
       clearTimeout(timer);
     }
   }
+
+  async finishLink(input: FinishLinkInput): Promise<{ e164: string; externalAccountRef?: string }> {
+    const payload = {
+      jsonrpc: JSON_RPC_VERSION,
+      id: randomUUID(),
+      method: "finishLink",
+      params: {
+        deviceLinkUri: input.deviceLinkUri,
+        deviceName: input.deviceName
+      }
+    };
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), this.timeoutMs);
+
+    try {
+      const response = await this.fetchFn(this.rpcEndpoint, {
+        method: "POST",
+        headers: {
+          "content-type": "application/json"
+        },
+        body: JSON.stringify(payload),
+        signal: controller.signal
+      });
+
+      if (!response.ok) {
+        throw new Error(`HTTP ${response.status} from signal-runtime rpc endpoint`);
+      }
+
+      const json = await response.json();
+      if (!isRecord(json)) {
+        throw new Error("signal-runtime finishLink returned invalid JSON-RPC response");
+      }
+
+      if ("error" in json && json.error !== undefined) {
+        const message = extractRpcErrorMessage(json.error);
+        throw new Error(`signal-runtime finishLink rpc error: ${message}`);
+      }
+
+      const result = json.result;
+      if (!isRecord(result)) {
+        throw new Error("signal-runtime finishLink missing result payload");
+      }
+
+      const e164 = extractE164FromFinishLinkResult(result);
+      if (e164 === null) {
+        throw new Error("signal-runtime finishLink missing E.164 number");
+      }
+
+      const externalAccountRef = extractOptionalNonEmptyString(result.externalAccountRef);
+      if (externalAccountRef === undefined) {
+        return { e164 };
+      }
+
+      return { e164, externalAccountRef };
+    } catch (error) {
+      const wrapped = wrapRpcError("finishLink", error, this.timeoutMs);
+      throw new SignalRuntimeRpcError("finishLink", wrapped.message, { cause: wrapped });
+    } finally {
+      clearTimeout(timer);
+    }
+  }
 }
 
 function computeBackoffDelayMs(attempt: number, random: () => number): number {
@@ -213,6 +281,28 @@ function extractRpcErrorMessage(error: unknown): string {
   }
 
   return "unknown rpc error";
+}
+
+function extractE164FromFinishLinkResult(result: Record<string, unknown>): string | null {
+  const raw = extractOptionalNonEmptyString(result.number) ?? extractOptionalNonEmptyString(result.e164);
+  if (raw === undefined) {
+    return null;
+  }
+
+  return E164_PATTERN.test(raw) ? raw : null;
+}
+
+function extractOptionalNonEmptyString(value: unknown): string | undefined {
+  if (typeof value !== "string") {
+    return undefined;
+  }
+
+  const trimmed = value.trim();
+  if (trimmed.length === 0) {
+    return undefined;
+  }
+
+  return trimmed;
 }
 
 function wrapRpcError(method: string, error: unknown, timeoutMs: number): Error {

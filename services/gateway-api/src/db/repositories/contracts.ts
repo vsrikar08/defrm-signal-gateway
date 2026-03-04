@@ -42,6 +42,8 @@ export interface LinkSessionRepository {
   findById(id: string): Promise<LinkSession | null>;
   findActivePendingByTenant(tenantId: string, now: Date): Promise<LinkSession | null>;
   supersedePendingByTenant(tenantId: string, supersededAt: Date): Promise<number>;
+  markExpired(id: string, expiredAt: Date): Promise<LinkSession | null>;
+  markCompleted(id: string, completedAt: Date): Promise<LinkSession | null>;
 }
 
 export interface CreateAccountInput {
@@ -52,8 +54,19 @@ export interface CreateAccountInput {
   healthState?: AccountHealthState;
 }
 
+export interface UpsertLinkedAccountInput {
+  tenantId: string;
+  e164: string;
+  externalAccountRef?: string | null;
+  linkSessionId: string;
+  healthState?: AccountHealthState;
+  touchedAt: Date;
+}
+
 export interface AccountRepository {
   create(input: CreateAccountInput): Promise<Account>;
+  upsertLinkedAccount(input: UpsertLinkedAccountInput): Promise<Account>;
   findByTenantAndE164(tenantId: string, e164: string): Promise<Account | null>;
+  findByTenantAndLinkSessionId(tenantId: string, linkSessionId: string): Promise<Account | null>;
   listByTenant(tenantId: string): Promise<Account[]>;
 }

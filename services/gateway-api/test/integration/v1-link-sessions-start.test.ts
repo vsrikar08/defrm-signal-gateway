@@ -5,6 +5,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { createApp } from "../../src/app.js";
 import type { SignalRuntimeClient } from "../../src/clients/signal-runtime-client.js";
 import type {
+  AccountRepository,
   ApiKeyRepository,
   LinkSessionRepository
 } from "../../src/db/repositories/contracts.js";
@@ -198,6 +199,7 @@ async function buildApp(options: BuildAppOptions): Promise<ReturnType<typeof cre
     registerV1Routes: async (v1) => {
       await v1.register(v1LinkSessionsRoute, {
         linkSessionRepository: options.linkSessionRepository,
+        accountRepository: createNoopAccountRepository(),
         signalRuntimeClient: options.signalRuntimeClient,
         linkSessionTtlSeconds: 600,
         ...(options.now === undefined ? {} : { now: options.now })
@@ -214,7 +216,10 @@ function createRuntimeClient(
 ): SignalRuntimeClient {
   return {
     check: async () => ({ ok: true, latencyMs: 1 }),
-    startLink
+    startLink,
+    finishLink: async () => {
+      throw new Error("not implemented in start-link tests");
+    }
   };
 }
 
@@ -262,6 +267,20 @@ function createApiKeyRepository(): ApiKeyRepository {
       return apiKey;
     },
     touchLastUsedAt: async () => {}
+  };
+}
+
+function createNoopAccountRepository(): AccountRepository {
+  return {
+    create: async () => {
+      throw new Error("not implemented in tests");
+    },
+    upsertLinkedAccount: async () => {
+      throw new Error("not implemented in tests");
+    },
+    findByTenantAndE164: async () => null,
+    findByTenantAndLinkSessionId: async () => null,
+    listByTenant: async () => []
   };
 }
 
@@ -327,6 +346,39 @@ class InMemoryLinkSessionRepository implements LinkSessionRepository {
     });
 
     return count;
+  }
+
+  async markExpired(id: string, expiredAt: Date): Promise<LinkSession | null> {
+    const existing = this.sessions.find((session) => session.id === id);
+    if (existing === undefined) {
+      return null;
+    }
+
+    const updated: LinkSession = {
+      ...existing,
+      status: "expired",
+      updatedAt: expiredAt
+    };
+
+    this.sessions = this.sessions.map((session) => (session.id === id ? updated : session));
+    return updated;
+  }
+
+  async markCompleted(id: string, completedAt: Date): Promise<LinkSession | null> {
+    const existing = this.sessions.find((session) => session.id === id);
+    if (existing === undefined) {
+      return null;
+    }
+
+    const updated: LinkSession = {
+      ...existing,
+      status: "completed",
+      completedAt,
+      updatedAt: completedAt
+    };
+
+    this.sessions = this.sessions.map((session) => (session.id === id ? updated : session));
+    return updated;
   }
 
   listByTenant(tenantId: string): LinkSession[] {

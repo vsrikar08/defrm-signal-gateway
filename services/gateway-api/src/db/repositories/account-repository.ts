@@ -2,7 +2,7 @@ import { asc, and, eq } from "drizzle-orm";
 
 import type { GatewayDb } from "../client.js";
 import { accounts, type Account } from "../schema.js";
-import type { AccountRepository, CreateAccountInput } from "./contracts.js";
+import type { AccountRepository, CreateAccountInput, UpsertLinkedAccountInput } from "./contracts.js";
 
 export class DrizzleAccountRepository implements AccountRepository {
   constructor(private readonly db: GatewayDb) {}
@@ -22,11 +22,47 @@ export class DrizzleAccountRepository implements AccountRepository {
     return rows[0]!;
   }
 
+  async upsertLinkedAccount(input: UpsertLinkedAccountInput): Promise<Account> {
+    const rows = await this.db
+      .insert(accounts)
+      .values({
+        tenantId: input.tenantId,
+        e164: input.e164,
+        externalAccountRef: input.externalAccountRef ?? null,
+        linkSessionId: input.linkSessionId,
+        healthState: input.healthState ?? "connected",
+        updatedAt: input.touchedAt
+      })
+      .onConflictDoUpdate({
+        target: [accounts.tenantId, accounts.e164],
+        set: {
+          externalAccountRef: input.externalAccountRef ?? null,
+          linkSessionId: input.linkSessionId,
+          healthState: input.healthState ?? "connected",
+          lastHealthError: null,
+          updatedAt: input.touchedAt
+        }
+      })
+      .returning();
+
+    return rows[0]!;
+  }
+
   async findByTenantAndE164(tenantId: string, e164: string): Promise<Account | null> {
     const rows = await this.db
       .select()
       .from(accounts)
       .where(and(eq(accounts.tenantId, tenantId), eq(accounts.e164, e164)))
+      .limit(1);
+
+    return rows[0] ?? null;
+  }
+
+  async findByTenantAndLinkSessionId(tenantId: string, linkSessionId: string): Promise<Account | null> {
+    const rows = await this.db
+      .select()
+      .from(accounts)
+      .where(and(eq(accounts.tenantId, tenantId), eq(accounts.linkSessionId, linkSessionId)))
       .limit(1);
 
     return rows[0] ?? null;

@@ -60,4 +60,31 @@ export class DrizzleLinkSessionRepository implements LinkSessionRepository {
 
     return rows.length;
   }
+
+  async markExpired(id: string, expiredAt: Date): Promise<LinkSession | null> {
+    const rows = await this.db
+      .update(linkSessions)
+      .set({
+        status: "expired",
+        updatedAt: expiredAt
+      })
+      .where(eq(linkSessions.id, id))
+      .returning();
+
+    return rows[0] ?? null;
+  }
+
+  async markCompleted(id: string, completedAt: Date): Promise<LinkSession | null> {
+    const rows = await this.db
+      .update(linkSessions)
+      .set({
+        status: "completed",
+        completedAt,
+        updatedAt: completedAt
+      })
+      .where(eq(linkSessions.id, id))
+      .returning();
+
+    return rows[0] ?? null;
+  }
 }

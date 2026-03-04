@@ -130,7 +130,7 @@ describe("HttpSignalRuntimeClient", () => {
       throw new Error("expected startLink rpc call arguments");
     }
 
-    const requestInit = firstCall[1] as RequestInit;
+    const requestInit = firstCall[1] as { body?: unknown };
     if (typeof requestInit.body !== "string") {
       throw new Error("expected rpc request body to be a string");
     }
@@ -155,6 +155,102 @@ describe("HttpSignalRuntimeClient", () => {
       expect.objectContaining({
         name: "SignalRuntimeRpcError",
         method: "startLink"
+      })
+    );
+  });
+
+  it("calls finishLink and returns e164 from result.number", async () => {
+    const fetchFn = vi.fn(async () =>
+      new Response(
+        JSON.stringify({
+          jsonrpc: "2.0",
+          id: "abc",
+          result: {
+            number: "+14155552671"
+          }
+        }),
+        { status: 200, headers: { "content-type": "application/json" } }
+      )
+    );
+    const client = new HttpSignalRuntimeClient(
+      {
+        baseUrl: "http://signal-runtime.railway.internal:8080",
+        timeoutMs: 5000
+      },
+      { fetchFn }
+    );
+
+    const result = await client.finishLink({
+      deviceLinkUri: "sgnl://linkdevice?uuid=X&pub_key=X",
+      deviceName: "Gateway Device"
+    });
+
+    expect(result).toEqual({
+      e164: "+14155552671"
+    });
+  });
+
+  it("calls finishLink and accepts e164 alias field", async () => {
+    const fetchFn = vi.fn(async () =>
+      new Response(
+        JSON.stringify({
+          jsonrpc: "2.0",
+          id: "abc",
+          result: {
+            e164: "+14155552671"
+          }
+        }),
+        { status: 200, headers: { "content-type": "application/json" } }
+      )
+    );
+    const client = new HttpSignalRuntimeClient(
+      {
+        baseUrl: "http://signal-runtime.railway.internal:8080",
+        timeoutMs: 5000
+      },
+      { fetchFn }
+    );
+
+    const result = await client.finishLink({
+      deviceLinkUri: "sgnl://linkdevice?uuid=X&pub_key=X",
+      deviceName: "Gateway Device"
+    });
+
+    expect(result).toEqual({
+      e164: "+14155552671"
+    });
+  });
+
+  it("throws a typed error when finishLink result is missing e164", async () => {
+    const fetchFn = vi.fn(async () =>
+      new Response(
+        JSON.stringify({
+          jsonrpc: "2.0",
+          id: "abc",
+          result: {
+            deviceLinkUri: "sgnl://linkdevice?uuid=X&pub_key=X"
+          }
+        }),
+        { status: 200, headers: { "content-type": "application/json" } }
+      )
+    );
+    const client = new HttpSignalRuntimeClient(
+      {
+        baseUrl: "http://signal-runtime.railway.internal:8080",
+        timeoutMs: 5000
+      },
+      { fetchFn }
+    );
+
+    await expect(
+      client.finishLink({
+        deviceLinkUri: "sgnl://linkdevice?uuid=X&pub_key=X",
+        deviceName: "Gateway Device"
+      })
+    ).rejects.toEqual(
+      expect.objectContaining({
+        name: "SignalRuntimeRpcError",
+        method: "finishLink"
       })
     );
   });
