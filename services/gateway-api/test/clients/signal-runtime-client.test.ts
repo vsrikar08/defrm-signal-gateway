@@ -88,4 +88,74 @@ describe("HttpSignalRuntimeClient", () => {
     expect(fetchFn).toHaveBeenCalledTimes(3);
     expect(sleep).toHaveBeenCalledTimes(2);
   });
+
+  it("calls startLink over JSON-RPC and returns deviceLinkUri", async () => {
+    const fetchFn = vi.fn(async () =>
+      new Response(
+        JSON.stringify({
+          jsonrpc: "2.0",
+          id: "abc",
+          result: {
+            deviceLinkUri: "sgnl://linkdevice?uuid=X&pub_key=X"
+          }
+        }),
+        { status: 200, headers: { "content-type": "application/json" } }
+      )
+    );
+    const client = new HttpSignalRuntimeClient(
+      {
+        baseUrl: "http://signal-runtime.railway.internal:8080",
+        timeoutMs: 5000
+      },
+      { fetchFn }
+    );
+
+    const result = await client.startLink({ deviceName: "Gateway Device" });
+
+    expect(result).toEqual({
+      deviceLinkUri: "sgnl://linkdevice?uuid=X&pub_key=X"
+    });
+    expect(fetchFn).toHaveBeenCalledTimes(1);
+    expect(fetchFn).toHaveBeenCalledWith("http://signal-runtime.railway.internal:8080/api/v1/rpc", {
+      method: "POST",
+      headers: {
+        "content-type": "application/json"
+      },
+      body: expect.any(String),
+      signal: expect.any(AbortSignal)
+    });
+
+    const firstCall = fetchFn.mock.calls[0] as unknown[] | undefined;
+    if (firstCall === undefined || firstCall.length < 2) {
+      throw new Error("expected startLink rpc call arguments");
+    }
+
+    const requestInit = firstCall[1] as RequestInit;
+    if (typeof requestInit.body !== "string") {
+      throw new Error("expected rpc request body to be a string");
+    }
+
+    const body = JSON.parse(requestInit.body) as Record<string, unknown>;
+    expect(body.jsonrpc).toBe("2.0");
+    expect(body.method).toBe("startLink");
+    expect(typeof body.id).toBe("string");
+  });
+
+  it("throws a typed error when startLink fails", async () => {
+    const fetchFn = vi.fn(async () => new Response(null, { status: 503 }));
+    const client = new HttpSignalRuntimeClient(
+      {
+        baseUrl: "http://signal-runtime.railway.internal:8080",
+        timeoutMs: 5000
+      },
+      { fetchFn }
+    );
+
+    await expect(client.startLink({ deviceName: "Gateway Device" })).rejects.toEqual(
+      expect.objectContaining({
+        name: "SignalRuntimeRpcError",
+        method: "startLink"
+      })
+    );
+  });
 });

@@ -1,4 +1,4 @@
-import { eq } from "drizzle-orm";
+import { and, desc, eq, gt } from "drizzle-orm";
 
 import type { GatewayDb } from "../client.js";
 import { linkSessions, type LinkSession } from "../schema.js";
@@ -27,5 +27,37 @@ export class DrizzleLinkSessionRepository implements LinkSessionRepository {
   async findById(id: string): Promise<LinkSession | null> {
     const rows = await this.db.select().from(linkSessions).where(eq(linkSessions.id, id)).limit(1);
     return rows[0] ?? null;
+  }
+
+  async findActivePendingByTenant(tenantId: string, now: Date): Promise<LinkSession | null> {
+    const rows = await this.db
+      .select()
+      .from(linkSessions)
+      .where(
+        and(eq(linkSessions.tenantId, tenantId), eq(linkSessions.status, "pending"), gt(linkSessions.expiresAt, now))
+      )
+      .orderBy(desc(linkSessions.createdAt))
+      .limit(1);
+
+    return rows[0] ?? null;
+  }
+
+  async supersedePendingByTenant(tenantId: string, supersededAt: Date): Promise<number> {
+    const rows = await this.db
+      .update(linkSessions)
+      .set({
+        status: "superseded",
+        updatedAt: supersededAt
+      })
+      .where(
+        and(
+          eq(linkSessions.tenantId, tenantId),
+          eq(linkSessions.status, "pending"),
+          gt(linkSessions.expiresAt, supersededAt)
+        )
+      )
+      .returning({ id: linkSessions.id });
+
+    return rows.length;
   }
 }

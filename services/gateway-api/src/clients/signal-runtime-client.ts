@@ -1,10 +1,23 @@
+import { randomUUID } from "node:crypto";
+
 const MAX_CHECK_ATTEMPTS = 3;
 const BACKOFF_BASE_MS = [100, 300] as const;
 const MIN_PER_ATTEMPT_TIMEOUT_MS = 250;
 const CHECK_PATH = "/api/v1/check";
+const RPC_PATH = "/api/v1/rpc";
+const JSON_RPC_VERSION = "2.0";
 
-export interface SignalRuntimeClient {
+export interface SignalRuntimeHealthClient {
   check(): Promise<{ ok: boolean; latencyMs: number }>;
+}
+
+export interface StartLinkInput {
+  deviceName: string;
+  accountHintE164?: string;
+}
+
+export interface SignalRuntimeClient extends SignalRuntimeHealthClient {
+  startLink(input: StartLinkInput): Promise<{ deviceLinkUri: string }>;
 }
 
 interface HttpSignalRuntimeClientConfig {
@@ -29,8 +42,20 @@ export class SignalRuntimeCheckError extends Error {
   }
 }
 
+export class SignalRuntimeRpcError extends Error {
+  readonly method: string;
+
+  constructor(method: string, message: string, options?: { cause?: unknown }) {
+    super(message, options?.cause === undefined ? undefined : { cause: options.cause });
+    this.name = "SignalRuntimeRpcError";
+    this.method = method;
+  }
+}
+
 export class HttpSignalRuntimeClient implements SignalRuntimeClient {
-  private readonly endpoint: string;
+  private readonly checkEndpoint: string;
+  private readonly rpcEndpoint: string;
+  private readonly timeoutMs: number;
   private readonly timeoutPerAttemptMs: number;
   private readonly fetchFn: typeof fetch;
   private readonly sleep: (ms: number) => Promise<void>;
@@ -38,7 +63,9 @@ export class HttpSignalRuntimeClient implements SignalRuntimeClient {
   private readonly now: () => number;
 
   constructor(config: HttpSignalRuntimeClientConfig, deps: HttpSignalRuntimeClientDependencies = {}) {
-    this.endpoint = buildCheckEndpoint(config.baseUrl);
+    this.checkEndpoint = buildCheckEndpoint(config.baseUrl);
+    this.rpcEndpoint = buildRpcEndpoint(config.baseUrl);
+    this.timeoutMs = config.timeoutMs;
     this.timeoutPerAttemptMs = Math.max(
       MIN_PER_ATTEMPT_TIMEOUT_MS,
       Math.floor(config.timeoutMs / MAX_CHECK_ATTEMPTS)
@@ -58,7 +85,7 @@ export class HttpSignalRuntimeClient implements SignalRuntimeClient {
       const timer = setTimeout(() => controller.abort(), this.timeoutPerAttemptMs);
 
       try {
-        const response = await this.fetchFn(this.endpoint, {
+        const response = await this.fetchFn(this.checkEndpoint, {
           method: "GET",
           signal: controller.signal
         });
@@ -86,6 +113,59 @@ export class HttpSignalRuntimeClient implements SignalRuntimeClient {
       attempts: MAX_CHECK_ATTEMPTS,
       cause: lastError
     });
+  }
+
+  async startLink(input: StartLinkInput): Promise<{ deviceLinkUri: string }> {
+    void input;
+    const payload = {
+      jsonrpc: JSON_RPC_VERSION,
+      id: randomUUID(),
+      method: "startLink"
+    };
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), this.timeoutMs);
+
+    try {
+      const response = await this.fetchFn(this.rpcEndpoint, {
+        method: "POST",
+        headers: {
+          "content-type": "application/json"
+        },
+        body: JSON.stringify(payload),
+        signal: controller.signal
+      });
+
+      if (!response.ok) {
+        throw new Error(`HTTP ${response.status} from signal-runtime rpc endpoint`);
+      }
+
+      const json = await response.json();
+      if (!isRecord(json)) {
+        throw new Error("signal-runtime startLink returned invalid JSON-RPC response");
+      }
+
+      if ("error" in json && json.error !== undefined) {
+        const message = extractRpcErrorMessage(json.error);
+        throw new Error(`signal-runtime startLink rpc error: ${message}`);
+      }
+
+      const result = json.result;
+      if (!isRecord(result)) {
+        throw new Error("signal-runtime startLink missing result payload");
+      }
+
+      const deviceLinkUri = result.deviceLinkUri;
+      if (typeof deviceLinkUri !== "string" || deviceLinkUri.trim().length === 0) {
+        throw new Error("signal-runtime startLink missing deviceLinkUri");
+      }
+
+      return { deviceLinkUri };
+    } catch (error) {
+      const wrapped = wrapRpcError("startLink", error, this.timeoutMs);
+      throw new SignalRuntimeRpcError("startLink", wrapped.message, { cause: wrapped });
+    } finally {
+      clearTimeout(timer);
+    }
   }
 }
 
@@ -115,8 +195,36 @@ function buildCheckEndpoint(baseUrl: string): string {
   return new URL(CHECK_PATH, ensureTrailingSlash(baseUrl)).toString();
 }
 
+function buildRpcEndpoint(baseUrl: string): string {
+  return new URL(RPC_PATH, ensureTrailingSlash(baseUrl)).toString();
+}
+
 function ensureTrailingSlash(value: string): string {
   return value.endsWith("/") ? value : `${value}/`;
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null;
+}
+
+function extractRpcErrorMessage(error: unknown): string {
+  if (isRecord(error) && typeof error.message === "string" && error.message.trim().length > 0) {
+    return error.message;
+  }
+
+  return "unknown rpc error";
+}
+
+function wrapRpcError(method: string, error: unknown, timeoutMs: number): Error {
+  if (isAbortError(error)) {
+    return new Error(`signal-runtime ${method} timeout after ${timeoutMs}ms`);
+  }
+
+  if (error instanceof Error) {
+    return new Error(`signal-runtime ${method} failed: ${error.message}`);
+  }
+
+  return new Error(`signal-runtime ${method} failed`);
 }
 
 function isAbortError(error: unknown): boolean {

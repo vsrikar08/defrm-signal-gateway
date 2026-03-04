@@ -207,6 +207,81 @@ Use a seeded key from `pnpm db:seed:phase1` and call any available `/v1/*` route
 3. Revoked key should return `401` with `AUTH_REVOKED_KEY`.
 4. Valid key should authenticate and include `x-request-id` in response headers.
 
+## Link session start endpoint (Phase 1.3)
+
+`POST /v1/link-sessions`
+
+Auth:
+- `Authorization: Bearer <tenant_api_key>`
+
+Request body:
+
+```json
+{
+  "deviceName": "Gateway Device",
+  "accountHintE164": "+14155552671"
+}
+```
+
+`accountHintE164` is optional and accepted for API consistency; Phase 1.3 does not persist it yet.
+
+Success response (`201`):
+
+```json
+{
+  "linkSessionId": "uuid",
+  "deviceLinkUri": "sgnl://linkdevice?uuid=X&pub_key=X",
+  "expiresAt": "2026-03-04T18:40:00.000Z",
+  "status": "pending"
+}
+```
+
+Error envelope:
+
+```json
+{
+  "error": {
+    "code": "VALIDATION_ERROR|RUNTIME_UNAVAILABLE",
+    "message": "string",
+    "requestId": "uuid"
+  }
+}
+```
+
+Phase 1.3 behavior:
+- creating a new link session supersedes any existing active pending session for the same tenant.
+- default TTL is 10 minutes (`600` seconds); override with `LINK_SESSION_TTL_SECONDS`.
+
+## Phase 1.3 smoke checks
+
+1. Successful create:
+
+```bash
+curl -sS -i \
+  -X POST "http://127.0.0.1:3000/v1/link-sessions" \
+  -H "Authorization: Bearer <seeded_api_key>" \
+  -H "Content-Type: application/json" \
+  -d '{"deviceName":"Gateway Device"}'
+```
+
+Expected:
+- HTTP `201`
+- body includes `linkSessionId`, `deviceLinkUri`, `expiresAt`, `status: "pending"`.
+
+2. Invalid payload:
+
+```bash
+curl -sS -i \
+  -X POST "http://127.0.0.1:3000/v1/link-sessions" \
+  -H "Authorization: Bearer <seeded_api_key>" \
+  -H "Content-Type: application/json" \
+  -d '{"deviceName":"   "}'
+```
+
+Expected:
+- HTTP `422`
+- `error.code = "VALIDATION_ERROR"`.
+
 ## Logging baseline
 
 - Structured JSON logs via Fastify/Pino.

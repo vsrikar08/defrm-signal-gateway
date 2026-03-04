@@ -1,6 +1,7 @@
 import Fastify, { type FastifyInstance } from "fastify";
 import { randomUUID } from "node:crypto";
 
+import { ApiError } from "./http/api-error.js";
 import type { ApiKeyAuthenticator } from "./http/auth/api-key-authenticator.js";
 import { AuthError, TenantScopeViolationError } from "./http/auth/errors.js";
 import { buildLoggerOptions } from "./lib/logger.js";
@@ -43,6 +44,17 @@ export function createApp(options: CreateAppOptions = {}): FastifyInstance {
   });
 
   app.setErrorHandler((error, request, reply) => {
+    if (error instanceof ApiError) {
+      reply.code(error.statusCode).send({
+        error: {
+          code: error.code,
+          message: error.message,
+          requestId: request.id
+        }
+      });
+      return;
+    }
+
     if (error instanceof AuthError) {
       reply.code(401).send({
         error: {

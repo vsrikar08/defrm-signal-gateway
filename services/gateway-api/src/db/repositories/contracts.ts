@@ -40,6 +40,8 @@ export interface CreateLinkSessionInput {
 export interface LinkSessionRepository {
   create(input: CreateLinkSessionInput): Promise<LinkSession>;
   findById(id: string): Promise<LinkSession | null>;
+  findActivePendingByTenant(tenantId: string, now: Date): Promise<LinkSession | null>;
+  supersedePendingByTenant(tenantId: string, supersededAt: Date): Promise<number>;
 }
 
 export interface CreateAccountInput {

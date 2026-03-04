@@ -2,16 +2,18 @@ import { createApp } from "./app.js";
 import { HttpSignalRuntimeClient } from "./clients/signal-runtime-client.js";
 import { ConfigValidationError, loadAppConfig } from "./config/app-config.js";
 import { createDbClient } from "./db/client.js";
-import { DrizzleApiKeyRepository } from "./db/repositories/index.js";
+import { DrizzleApiKeyRepository, DrizzleLinkSessionRepository } from "./db/repositories/index.js";
 import { ApiKeyAuthenticator } from "./http/auth/api-key-authenticator.js";
 import { logBootstrapFailure } from "./lib/logger.js";
 import { createProcessReadinessCheck } from "./lib/readiness.js";
 import { createSignalRuntimeReadinessCheck } from "./lib/signal-runtime-readiness.js";
+import v1LinkSessionsRoute from "./routes/v1-link-sessions.js";
 
 export async function startServer(): Promise<void> {
   const config = loadAppConfig(process.env);
   const dbClient = createDbClient(config.databaseUrl);
   const apiKeyRepository = new DrizzleApiKeyRepository(dbClient.db);
+  const linkSessionRepository = new DrizzleLinkSessionRepository(dbClient.db);
   const apiKeyAuthenticator = new ApiKeyAuthenticator({
     apiKeyRepository,
     ...(config.apiKeyPepper === undefined ? {} : { apiKeyPepper: config.apiKeyPepper })
@@ -30,7 +32,14 @@ export async function startServer(): Promise<void> {
     serviceName: config.serviceName,
     nodeEnv: config.nodeEnv,
     readinessChecks,
-    apiKeyAuthenticator
+    apiKeyAuthenticator,
+    registerV1Routes: async (v1) => {
+      await v1.register(v1LinkSessionsRoute, {
+        linkSessionRepository,
+        signalRuntimeClient,
+        linkSessionTtlSeconds: config.linkSessionTtlSeconds ?? 600
+      });
+    }
   });
 
   app.addHook("onClose", async () => {
