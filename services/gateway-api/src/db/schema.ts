@@ -23,6 +23,7 @@ export const apiKeys = pgTable(
     updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull()
   },
   (table) => [
+    unique("api_keys_key_prefix_unique").on(table.keyPrefix),
     unique("api_keys_tenant_id_key_prefix_unique").on(table.tenantId, table.keyPrefix),
     check("api_keys_status_check", sql`${table.status} in ('active', 'revoked')`)
   ]

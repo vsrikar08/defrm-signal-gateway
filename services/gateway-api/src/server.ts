@@ -1,12 +1,21 @@
 import { createApp } from "./app.js";
 import { HttpSignalRuntimeClient } from "./clients/signal-runtime-client.js";
 import { ConfigValidationError, loadAppConfig } from "./config/app-config.js";
+import { createDbClient } from "./db/client.js";
+import { DrizzleApiKeyRepository } from "./db/repositories/index.js";
+import { ApiKeyAuthenticator } from "./http/auth/api-key-authenticator.js";
 import { logBootstrapFailure } from "./lib/logger.js";
 import { createProcessReadinessCheck } from "./lib/readiness.js";
 import { createSignalRuntimeReadinessCheck } from "./lib/signal-runtime-readiness.js";
 
 export async function startServer(): Promise<void> {
   const config = loadAppConfig(process.env);
+  const dbClient = createDbClient(config.databaseUrl);
+  const apiKeyRepository = new DrizzleApiKeyRepository(dbClient.db);
+  const apiKeyAuthenticator = new ApiKeyAuthenticator({
+    apiKeyRepository,
+    ...(config.apiKeyPepper === undefined ? {} : { apiKeyPepper: config.apiKeyPepper })
+  });
   const signalRuntimeClient = new HttpSignalRuntimeClient({
     baseUrl: config.signalRuntime.baseUrl,
     timeoutMs: config.signalRuntime.timeoutMs
@@ -20,11 +29,21 @@ export async function startServer(): Promise<void> {
   const app = createApp({
     serviceName: config.serviceName,
     nodeEnv: config.nodeEnv,
-    readinessChecks
+    readinessChecks,
+    apiKeyAuthenticator
   });
 
-  await app.listen({ host: "0.0.0.0", port: config.port });
-  app.log.info({ port: config.port }, "gateway-api listening");
+  app.addHook("onClose", async () => {
+    await dbClient.close();
+  });
+
+  try {
+    await app.listen({ host: "0.0.0.0", port: config.port });
+    app.log.info({ port: config.port }, "gateway-api listening");
+  } catch (error) {
+    await dbClient.close();
+    throw error;
+  }
 }
 
 startServer().catch((error: unknown) => {
