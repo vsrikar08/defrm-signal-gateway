@@ -84,6 +84,12 @@ Acceptance:
 - Health/readiness tests cover healthy + dependency-degraded states.
 - Logs are JSON and include request id + service metadata.
 
+Implementation notes (locked for 0.3):
+- `/status` response uses explicit `liveness` + `readiness` objects and dependency checks.
+- HTTP code is `503` only when readiness is `unready`; `ready`/`degraded` return `200`.
+- Request correlation uses `x-request-id` (honor incoming, generate otherwise, always echo response header).
+- Logging baseline is Fastify/Pino JSON with service metadata and sensitive header redaction.
+
 ### Part 0.4: Signal Runtime Service Baseline
 Scope:
 - Stand up `signal-runtime` service config (daemon mode, persistent volume mount).
