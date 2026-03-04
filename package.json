@@ -1,0 +1,14 @@
+{
+  "name": "defrm-signal-gateway",
+  "private": true,
+  "packageManager": "pnpm@10.6.0",
+  "engines": {
+    "node": ">=22.0.0"
+  },
+  "scripts": {
+    "lint": "pnpm --filter gateway-api lint",
+    "typecheck": "pnpm --filter gateway-api typecheck",
+    "test": "pnpm --filter gateway-api test",
+    "build": "pnpm --filter gateway-api build"
+  }
+}
