@@ -4,6 +4,27 @@ Private service wrapper for running `signal-cli` in daemon HTTP mode.
 
 This service is internal-only and should not expose public ingress. `gateway-api` connects over Railway private networking to call the runtime health endpoint and JSON-RPC API.
 
+## Railway deployment baseline (Phase 0.5)
+
+Phase 0.5 deployment target for this service:
+- Railway service source: prebuilt OCI image `ghcr.io/asamk/signal-cli:latest`
+- Service name: `signal-runtime` (locked)
+- Public networking: disabled (private network only)
+- Persistent volume mount path: `/var/lib/signal-cli`
+- Start command (required): `daemon --http=0.0.0.0:8080`
+
+Why this is used now:
+- No Dockerfile maintenance burden during bootstrap.
+- Keeps API deploy flow source-based while isolating signal-cli runtime behavior.
+
+Version/update policy for `latest`:
+- `latest` can drift without code changes in this repo.
+- As of March 4, 2026, upstream release `v0.14.0` exists, while GHCR semver tags are still published up to `0.13.2`; use `latest` or a tested digest until newer semver tags appear.
+- After every runtime deploy, validate both:
+  - `http://127.0.0.1:8080/api/v1/check` from the `signal-runtime` shell.
+  - `GET /status` on `gateway-api` (readiness must stay `ready`).
+- Record deployed image digest in release notes for rollback traceability.
+
 ## Runtime contract
 
 `signal-cli` daemon HTTP endpoints used by the gateway:
@@ -41,6 +62,14 @@ Equivalent command:
 ```bash
 signal-cli --config=/var/lib/signal-cli daemon --http=0.0.0.0:8080
 ```
+
+When deployed via the `ghcr.io/asamk/signal-cli` image, use Railway's service start command override:
+
+```bash
+daemon --http=0.0.0.0:8080
+```
+
+The container image entrypoint already executes `signal-cli --config=/var/lib/signal-cli`, so only daemon args are required here.
 
 ## Smoke checks
 

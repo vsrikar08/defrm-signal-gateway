@@ -4,7 +4,9 @@ import { ConfigValidationError, loadAppConfig } from "../../src/config/app-confi
 
 describe("loadAppConfig", () => {
   it("returns defaults for required config and derived runtime URL", () => {
-    const config = loadAppConfig({});
+    const config = loadAppConfig({
+      DATABASE_URL: "postgresql://user:pass@localhost:5432/gateway"
+    });
 
     expect(config.serviceName).toBe("gateway-api");
     expect(config.nodeEnv).toBe("development");
@@ -17,7 +19,7 @@ describe("loadAppConfig", () => {
       host: "signal-runtime.railway.internal",
       baseUrl: "http://signal-runtime.railway.internal:8080"
     });
-    expect(config.databaseUrl).toBeUndefined();
+    expect(config.databaseUrl).toBe("postgresql://user:pass@localhost:5432/gateway");
     expect(config.launchFreeze).toBeUndefined();
   });
 

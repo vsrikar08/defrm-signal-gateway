@@ -19,7 +19,7 @@ export interface AppConfig {
     host: string;
     baseUrl: string;
   };
-  databaseUrl?: string;
+  databaseUrl: string;
   apiKeyPepper?: string;
   linkSessionTtlSeconds?: number;
   accountHealthCacheTtlSeconds?: number;
@@ -90,7 +90,7 @@ export function loadAppConfig(env: EnvMap = process.env): AppConfig {
     max: 30000
   });
 
-  const databaseUrl = parseOptionalDatabaseUrl(env.DATABASE_URL, issues);
+  const databaseUrl = parseRequiredDatabaseUrl(env.DATABASE_URL, issues);
   const apiKeyPepper = parseOptionalNonEmptyString("API_KEY_PEPPER", env.API_KEY_PEPPER, issues);
   const linkSessionTtlSeconds = parseOptionalInteger("LINK_SESSION_TTL_SECONDS", env.LINK_SESSION_TTL_SECONDS, issues, {
     min: 60,
@@ -144,7 +144,7 @@ export function loadAppConfig(env: EnvMap = process.env): AppConfig {
       host: signalRuntimeHost,
       baseUrl: `${signalRuntimeProtocol}://${signalRuntimeHost}:${signalRuntimePort}`
     },
-    ...(databaseUrl === undefined ? {} : { databaseUrl }),
+    databaseUrl,
     ...(apiKeyPepper === undefined ? {} : { apiKeyPepper }),
     ...(linkSessionTtlSeconds === undefined ? {} : { linkSessionTtlSeconds }),
     ...(accountHealthCacheTtlSeconds === undefined ? {} : { accountHealthCacheTtlSeconds }),
@@ -170,28 +170,29 @@ function parseOptionalNonEmptyString(name: string, raw: string | undefined, issu
   return trimmed;
 }
 
-function parseOptionalDatabaseUrl(raw: string | undefined, issues: string[]): string | undefined {
+function parseRequiredDatabaseUrl(raw: string | undefined, issues: string[]): string {
   if (raw === undefined) {
-    return undefined;
+    issues.push("DATABASE_URL is required");
+    return "";
   }
 
   const trimmed = raw.trim();
   if (trimmed.length === 0) {
-    issues.push("DATABASE_URL must be a non-empty URL when provided");
-    return undefined;
+    issues.push("DATABASE_URL must be a non-empty URL");
+    return "";
   }
 
   let parsed: URL;
   try {
     parsed = new URL(trimmed);
   } catch {
-    issues.push("DATABASE_URL must be a valid URL when provided");
-    return undefined;
+    issues.push("DATABASE_URL must be a valid URL");
+    return "";
   }
 
   if (!POSTGRES_PROTOCOLS.has(parsed.protocol)) {
-    issues.push('DATABASE_URL must use "postgres" or "postgresql" protocol when provided');
-    return undefined;
+    issues.push('DATABASE_URL must use "postgres" or "postgresql" protocol');
+    return "";
   }
 
   return trimmed;

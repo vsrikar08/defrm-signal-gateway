@@ -113,16 +113,30 @@ Implementation notes (locked for 0.4):
 ### Part 0.5: Railway Topology + Config-as-Code Alignment
 Scope:
 - Align repo Railway config with chosen split topology.
-- Remove/resolve current builder mismatch (`DOCKERFILE` set but no Dockerfile).
-- Document service creation order and required Railway vars.
+- Resolve builder mismatch risk (`DOCKERFILE` selected without a maintained Dockerfile for API service).
+- Document service creation order and required Railway vars for all Phase 0 services.
 
 Deliverables:
-- Updated per-service Railway config guidance.
+- `services/gateway-api/railway.toml` committed with explicit build/deploy settings.
+- Updated per-service Railway deployment guidance (`gateway-api` + `signal-runtime`).
 - Explicit internal hostname conventions (`<service>.railway.internal`) usage docs.
 
 Acceptance:
 - Deploy docs produce working `gateway-api` + `signal-runtime` + Postgres setup.
 - Railway health checks for API succeed against `/status`.
+
+Implementation notes (locked for 0.5):
+- Service creation order:
+  1. `postgres` (Railway managed)
+  2. `signal-runtime` (private service from `ghcr.io/asamk/signal-cli:latest`)
+  3. `gateway-api` (source deploy via Railpack)
+- Required stable service names: `gateway-api`, `signal-runtime`.
+- `gateway-api` must use service root `services/gateway-api` and load config from `services/gateway-api/railway.toml`.
+- `gateway-api` deploy healthcheck is `GET /status`.
+- `signal-runtime` requires persistent volume mounted at `/var/lib/signal-cli`.
+- `signal-runtime` start command in Railway is `daemon --http=0.0.0.0:8080`.
+- Internal runtime target for gateway remains `http://signal-runtime.railway.internal:8080`.
+- `signal-runtime` image tag strategy for Phase 0.5 is `latest` with post-deploy verification and digest recording.
 
 ### Part 0.6: Phase 0 Verification Harness + Handoff
 Scope:
@@ -156,6 +170,7 @@ Acceptance:
 4. Deployment consistency:
 - Railway build strategy matches repository reality (no dangling Dockerfile config)
 - healthcheck path matches actual endpoint contract
+- `signal-runtime` image startup args expose `GET /api/v1/check` on port `8080`
 
 5. Logging baseline:
 - request logs emitted with request ID
@@ -164,6 +179,8 @@ Acceptance:
 ## Assumptions and Defaults
 - Deployment topology: Option A split services.
 - Runtime baseline: Node LTS + Fastify for Phase 0.
+- Runtime service source in 0.5: prebuilt image `ghcr.io/asamk/signal-cli:latest`.
+- Service name lock in 0.5: `gateway-api` and `signal-runtime`.
 - Bun handling: deferred as explicit evaluation track after bootstrap stability.
 - Task sizing: PR-sized vertical slices.
 - Phase 0 doc filename target: `AppInfo/Signal-Gateway-Phase-0-Plan.md`.
@@ -174,5 +191,8 @@ Acceptance:
 - Railway Dockerfiles: https://docs.railway.com/guides/dockerfiles
 - Railway Private Networking: https://docs.railway.com/guides/private-networking
 - Railway Config as Code: https://docs.railway.com/reference/config-as-code
+- Railway Monorepo Guide: https://docs.railway.com/guides/monorepo
 - signal-cli JSON-RPC man page (methods/endpoints): https://github.com/AsamK/signal-cli/blob/master/man/signal-cli-jsonrpc.5.adoc
+- signal-cli releases: https://github.com/AsamK/signal-cli/releases
+- signal-cli binary/container distribution notes: https://github.com/AsamK/signal-cli/wiki/Binary-distributions
 - Bun Runtime docs: https://bun.sh/docs/runtime
