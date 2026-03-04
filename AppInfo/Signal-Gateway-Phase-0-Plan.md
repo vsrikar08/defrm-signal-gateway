@@ -104,6 +104,12 @@ Acceptance:
 - From `gateway-api`, internal check to signal-runtime succeeds over private network.
 - Gateway readiness reflects runtime connectivity status.
 
+Implementation notes (locked for 0.4):
+- Runtime health probe target is `GET /api/v1/check` on the signal-cli daemon HTTP endpoint.
+- Gateway readiness treats `signal-runtime` connectivity as critical (`down` => overall `unready` => HTTP `503`).
+- Probe retry policy is 3 attempts with jittered exponential backoff (`~100ms`, then `~300ms`).
+- Part 0.4 includes runtime runbook + service skeleton only; Railway topology/config-as-code updates remain in Part 0.5.
+
 ### Part 0.5: Railway Topology + Config-as-Code Alignment
 Scope:
 - Align repo Railway config with chosen split topology.
