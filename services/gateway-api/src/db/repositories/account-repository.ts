@@ -1,4 +1,4 @@
-import { asc, and, eq } from "drizzle-orm";
+import { and, asc, eq } from "drizzle-orm";
 
 import type { GatewayDb } from "../client.js";
 import { accounts, type Account } from "../schema.js";
@@ -70,5 +70,25 @@ export class DrizzleAccountRepository implements AccountRepository {
 
   async listByTenant(tenantId: string): Promise<Account[]> {
     return this.db.select().from(accounts).where(eq(accounts.tenantId, tenantId)).orderBy(asc(accounts.createdAt));
+  }
+
+  async updateHealthSnapshot(input: {
+    accountId: string;
+    healthState: "connected" | "degraded" | "relink_required";
+    checkedAt: Date;
+    errorMessage?: string | null;
+  }): Promise<Account | null> {
+    const rows = await this.db
+      .update(accounts)
+      .set({
+        healthState: input.healthState,
+        lastHealthCheckedAt: input.checkedAt,
+        lastHealthError: input.errorMessage ?? null,
+        updatedAt: input.checkedAt
+      })
+      .where(eq(accounts.id, input.accountId))
+      .returning();
+
+    return rows[0] ?? null;
   }
 }

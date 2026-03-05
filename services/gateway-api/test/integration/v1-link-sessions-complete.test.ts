@@ -233,6 +233,7 @@ describe("POST /v1/link-sessions/:id/complete", () => {
   });
 
   it("returns 502 when runtime finishLink fails", async () => {
+    const now = new Date("2026-03-04T20:00:00.000Z");
     const linkSessionRepository = new InMemoryLinkSessionRepository();
     const accountRepository = new InMemoryAccountRepository();
     const session = await linkSessionRepository.create({
@@ -246,6 +247,7 @@ describe("POST /v1/link-sessions/:id/complete", () => {
       throw new Error("rpc timeout");
     });
     const app = await buildApp({
+      now: () => now,
       linkSessionRepository,
       accountRepository,
       signalRuntimeClient: createRuntimeClient(finishLink)
@@ -399,7 +401,10 @@ function createRuntimeClient(
   return {
     check: async () => ({ ok: true, latencyMs: 1 }),
     startLink: async () => ({ deviceLinkUri: "unused" }),
-    finishLink
+    finishLink,
+    probeAccount: async () => {
+      throw new Error("not implemented in complete-link tests");
+    }
   };
 }
 
@@ -634,5 +639,28 @@ class InMemoryAccountRepository implements AccountRepository {
     return this.accounts
       .filter((account) => account.tenantId === tenantId)
       .sort((left, right) => left.createdAt.getTime() - right.createdAt.getTime());
+  }
+
+  async updateHealthSnapshot(input: {
+    accountId: string;
+    healthState: "connected" | "degraded" | "relink_required";
+    checkedAt: Date;
+    errorMessage?: string | null;
+  }): Promise<Account | null> {
+    const existing = this.accounts.find((account) => account.id === input.accountId);
+    if (existing === undefined) {
+      return null;
+    }
+
+    const updated: Account = {
+      ...existing,
+      healthState: input.healthState,
+      lastHealthCheckedAt: input.checkedAt,
+      lastHealthError: input.errorMessage ?? null,
+      updatedAt: input.checkedAt
+    };
+
+    this.accounts = this.accounts.map((account) => (account.id === existing.id ? updated : account));
+    return updated;
   }
 }

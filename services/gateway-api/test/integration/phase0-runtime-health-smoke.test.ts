@@ -1,22 +1,12 @@
-import { once } from "node:events";
-import { createServer, type Server } from "node:http";
-
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { createApp } from "../../src/app.js";
 import { HttpSignalRuntimeClient } from "../../src/clients/signal-runtime-client.js";
 import { createProcessReadinessCheck } from "../../src/lib/readiness.js";
 import { createSignalRuntimeReadinessCheck } from "../../src/lib/signal-runtime-readiness.js";
 
-interface RuntimeStub {
-  baseUrl: string;
-  getCheckRequests: () => number;
-  close: () => Promise<void>;
-}
-
 describe("phase 0 smoke: gateway to runtime health", () => {
   const apps: ReturnType<typeof createApp>[] = [];
-  const runtimeStubs: RuntimeStub[] = [];
 
   afterEach(async () => {
     while (apps.length > 0) {
@@ -25,20 +15,16 @@ describe("phase 0 smoke: gateway to runtime health", () => {
         await app.close();
       }
     }
-
-    while (runtimeStubs.length > 0) {
-      const runtimeStub = runtimeStubs.pop();
-      if (runtimeStub !== undefined) {
-        await runtimeStub.close();
-      }
-    }
   });
 
   it("returns ready when runtime check endpoint is healthy", async () => {
-    const runtimeStub = await startRuntimeStub(200);
-    runtimeStubs.push(runtimeStub);
+    let checkRequests = 0;
+    const fetchFn = vi.fn(async () => {
+      checkRequests += 1;
+      return new Response(null, { status: 200 });
+    });
 
-    const app = buildApp(runtimeStub.baseUrl);
+    const app = buildApp(fetchFn);
     apps.push(app);
     await app.ready();
 
@@ -51,14 +37,17 @@ describe("phase 0 smoke: gateway to runtime health", () => {
 
     expect(response.statusCode).toBe(200);
     expect(payload.readiness.status).toBe("ready");
-    expect(runtimeStub.getCheckRequests()).toBe(1);
+    expect(checkRequests).toBe(1);
   });
 
   it("returns unready when runtime check endpoint keeps failing", async () => {
-    const runtimeStub = await startRuntimeStub(503);
-    runtimeStubs.push(runtimeStub);
+    let checkRequests = 0;
+    const fetchFn = vi.fn(async () => {
+      checkRequests += 1;
+      return new Response(null, { status: 503 });
+    });
 
-    const app = buildApp(runtimeStub.baseUrl);
+    const app = buildApp(fetchFn);
     apps.push(app);
     await app.ready();
 
@@ -85,17 +74,18 @@ describe("phase 0 smoke: gateway to runtime health", () => {
         })
       ])
     );
-    expect(runtimeStub.getCheckRequests()).toBe(3);
+    expect(checkRequests).toBe(3);
   });
 });
 
-function buildApp(runtimeBaseUrl: string): ReturnType<typeof createApp> {
+function buildApp(fetchFn: typeof fetch): ReturnType<typeof createApp> {
   const signalRuntimeClient = new HttpSignalRuntimeClient(
     {
-      baseUrl: runtimeBaseUrl,
+      baseUrl: "http://signal-runtime.railway.internal:8080",
       timeoutMs: 1200
     },
     {
+      fetchFn,
       sleep: async () => {},
       random: () => 0.5
     }
@@ -107,47 +97,5 @@ function buildApp(runtimeBaseUrl: string): ReturnType<typeof createApp> {
       createProcessReadinessCheck(),
       createSignalRuntimeReadinessCheck(signalRuntimeClient)
     ]
-  });
-}
-
-async function startRuntimeStub(statusCode: number): Promise<RuntimeStub> {
-  let checkRequests = 0;
-  const server = createServer((request, response) => {
-    if (request.url === "/api/v1/check" && request.method === "GET") {
-      checkRequests += 1;
-      response.statusCode = statusCode;
-      response.end();
-      return;
-    }
-
-    response.statusCode = 404;
-    response.end();
-  });
-
-  server.listen(0, "127.0.0.1");
-  await once(server, "listening");
-  const address = server.address();
-
-  if (address === null || typeof address === "string") {
-    throw new Error("runtime stub failed to bind a TCP port");
-  }
-
-  return {
-    baseUrl: `http://127.0.0.1:${address.port}`,
-    getCheckRequests: () => checkRequests,
-    close: () => closeServer(server)
-  };
-}
-
-function closeServer(server: Server): Promise<void> {
-  return new Promise((resolve, reject) => {
-    server.close((error) => {
-      if (error !== undefined) {
-        reject(error);
-        return;
-      }
-
-      resolve();
-    });
   });
 }

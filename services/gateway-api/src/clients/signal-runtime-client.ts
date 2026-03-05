@@ -22,9 +22,19 @@ export interface FinishLinkInput {
   deviceName: string;
 }
 
+export interface ProbeAccountInput {
+  e164: string;
+}
+
+export interface ProbeAccountResult {
+  health: "connected" | "degraded" | "relink_required";
+  errorMessage?: string;
+}
+
 export interface SignalRuntimeClient extends SignalRuntimeHealthClient {
   startLink(input: StartLinkInput): Promise<{ deviceLinkUri: string }>;
   finishLink(input: FinishLinkInput): Promise<{ e164: string; externalAccountRef?: string }>;
+  probeAccount(input: ProbeAccountInput): Promise<ProbeAccountResult>;
 }
 
 interface HttpSignalRuntimeClientConfig {
@@ -56,6 +66,13 @@ export class SignalRuntimeRpcError extends Error {
     super(message, options?.cause === undefined ? undefined : { cause: options.cause });
     this.name = "SignalRuntimeRpcError";
     this.method = method;
+  }
+}
+
+export class SignalRuntimeAccountProbeUnavailableError extends Error {
+  constructor(message: string, options?: { cause?: unknown }) {
+    super(message, options?.cause === undefined ? undefined : { cause: options.cause });
+    this.name = "SignalRuntimeAccountProbeUnavailableError";
   }
 }
 
@@ -124,66 +141,105 @@ export class HttpSignalRuntimeClient implements SignalRuntimeClient {
 
   async startLink(input: StartLinkInput): Promise<{ deviceLinkUri: string }> {
     void input;
-    const payload = {
-      jsonrpc: JSON_RPC_VERSION,
-      id: randomUUID(),
-      method: "startLink"
-    };
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), this.timeoutMs);
-
-    try {
-      const response = await this.fetchFn(this.rpcEndpoint, {
-        method: "POST",
-        headers: {
-          "content-type": "application/json"
-        },
-        body: JSON.stringify(payload),
-        signal: controller.signal
-      });
-
-      if (!response.ok) {
-        throw new Error(`HTTP ${response.status} from signal-runtime rpc endpoint`);
-      }
-
-      const json = await response.json();
-      if (!isRecord(json)) {
-        throw new Error("signal-runtime startLink returned invalid JSON-RPC response");
-      }
-
-      if ("error" in json && json.error !== undefined) {
-        const message = extractRpcErrorMessage(json.error);
-        throw new Error(`signal-runtime startLink rpc error: ${message}`);
-      }
-
-      const result = json.result;
-      if (!isRecord(result)) {
-        throw new Error("signal-runtime startLink missing result payload");
-      }
-
-      const deviceLinkUri = result.deviceLinkUri;
-      if (typeof deviceLinkUri !== "string" || deviceLinkUri.trim().length === 0) {
-        throw new Error("signal-runtime startLink missing deviceLinkUri");
-      }
-
-      return { deviceLinkUri };
-    } catch (error) {
-      const wrapped = wrapRpcError("startLink", error, this.timeoutMs);
-      throw new SignalRuntimeRpcError("startLink", wrapped.message, { cause: wrapped });
-    } finally {
-      clearTimeout(timer);
+    const result = await this.callRpc("startLink");
+    if (!isRecord(result)) {
+      throw new SignalRuntimeRpcError("startLink", "signal-runtime startLink failed: invalid result payload");
     }
+
+    const deviceLinkUri = result.deviceLinkUri;
+    if (typeof deviceLinkUri !== "string" || deviceLinkUri.trim().length === 0) {
+      throw new SignalRuntimeRpcError("startLink", "signal-runtime startLink failed: missing deviceLinkUri");
+    }
+
+    return { deviceLinkUri };
   }
 
   async finishLink(input: FinishLinkInput): Promise<{ e164: string; externalAccountRef?: string }> {
+    const result = await this.callRpc("finishLink", {
+      deviceLinkUri: input.deviceLinkUri,
+      deviceName: input.deviceName
+    });
+    if (!isRecord(result)) {
+      throw new SignalRuntimeRpcError("finishLink", "signal-runtime finishLink failed: invalid result payload");
+    }
+
+    const e164 = extractE164FromFinishLinkResult(result);
+    if (e164 === null) {
+      throw new SignalRuntimeRpcError("finishLink", "signal-runtime finishLink failed: missing E.164 number");
+    }
+
+    const externalAccountRef = extractOptionalNonEmptyString(result.externalAccountRef);
+    if (externalAccountRef === undefined) {
+      return { e164 };
+    }
+
+    return { e164, externalAccountRef };
+  }
+
+  async probeAccount(input: ProbeAccountInput): Promise<ProbeAccountResult> {
+    try {
+      await this.callRpc("listDevices", { account: input.e164 });
+      return { health: "connected" };
+    } catch (error) {
+      if (!(error instanceof SignalRuntimeRpcError)) {
+        throw new SignalRuntimeAccountProbeUnavailableError("signal-runtime account probe failed", { cause: error });
+      }
+
+      const normalizedMessage = normalizeRpcFailureMessage(error.message, "listDevices");
+
+      if (isUnsupportedProbeMessage(normalizedMessage)) {
+        return this.fallbackProbeViaRuntimeCheck(normalizedMessage, error);
+      }
+
+      if (isRelinkRequiredMessage(normalizedMessage)) {
+        return {
+          health: "relink_required",
+          errorMessage: normalizedMessage
+        };
+      }
+
+      if (isRuntimeTransportMessage(normalizedMessage)) {
+        return this.confirmRuntimeAvailability(normalizedMessage, error);
+      }
+
+      return {
+        health: "degraded",
+        errorMessage: normalizedMessage
+      };
+    }
+  }
+
+  private async fallbackProbeViaRuntimeCheck(message: string, cause: SignalRuntimeRpcError): Promise<ProbeAccountResult> {
+    try {
+      await this.check();
+      return { health: "connected" };
+    } catch (error) {
+      throw new SignalRuntimeAccountProbeUnavailableError(message, {
+        cause: error instanceof Error ? error : cause
+      });
+    }
+  }
+
+  private async confirmRuntimeAvailability(message: string, cause: SignalRuntimeRpcError): Promise<ProbeAccountResult> {
+    try {
+      await this.check();
+      return {
+        health: "degraded",
+        errorMessage: message
+      };
+    } catch (error) {
+      throw new SignalRuntimeAccountProbeUnavailableError(message, {
+        cause: error instanceof Error ? error : cause
+      });
+    }
+  }
+
+  private async callRpc(method: string, params?: Record<string, unknown>): Promise<unknown> {
     const payload = {
       jsonrpc: JSON_RPC_VERSION,
       id: randomUUID(),
-      method: "finishLink",
-      params: {
-        deviceLinkUri: input.deviceLinkUri,
-        deviceName: input.deviceName
-      }
+      method,
+      ...(params === undefined ? {} : { params })
     };
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), this.timeoutMs);
@@ -204,33 +260,22 @@ export class HttpSignalRuntimeClient implements SignalRuntimeClient {
 
       const json = await response.json();
       if (!isRecord(json)) {
-        throw new Error("signal-runtime finishLink returned invalid JSON-RPC response");
+        throw new Error(`signal-runtime ${method} returned invalid JSON-RPC response`);
       }
 
       if ("error" in json && json.error !== undefined) {
         const message = extractRpcErrorMessage(json.error);
-        throw new Error(`signal-runtime finishLink rpc error: ${message}`);
+        throw new Error(`signal-runtime ${method} rpc error: ${message}`);
       }
 
-      const result = json.result;
-      if (!isRecord(result)) {
-        throw new Error("signal-runtime finishLink missing result payload");
+      if (!("result" in json)) {
+        throw new Error(`signal-runtime ${method} missing result payload`);
       }
 
-      const e164 = extractE164FromFinishLinkResult(result);
-      if (e164 === null) {
-        throw new Error("signal-runtime finishLink missing E.164 number");
-      }
-
-      const externalAccountRef = extractOptionalNonEmptyString(result.externalAccountRef);
-      if (externalAccountRef === undefined) {
-        return { e164 };
-      }
-
-      return { e164, externalAccountRef };
+      return json.result;
     } catch (error) {
-      const wrapped = wrapRpcError("finishLink", error, this.timeoutMs);
-      throw new SignalRuntimeRpcError("finishLink", wrapped.message, { cause: wrapped });
+      const wrapped = wrapRpcError(method, error, this.timeoutMs);
+      throw new SignalRuntimeRpcError(method, wrapped.message, { cause: wrapped });
     } finally {
       clearTimeout(timer);
     }
@@ -303,6 +348,48 @@ function extractOptionalNonEmptyString(value: unknown): string | undefined {
   }
 
   return trimmed;
+}
+
+function normalizeRpcFailureMessage(message: string, method: string): string {
+  const methodPrefix = `signal-runtime ${method} failed: `;
+  if (message.startsWith(methodPrefix)) {
+    return message.slice(methodPrefix.length);
+  }
+
+  return message;
+}
+
+function isUnsupportedProbeMessage(message: string): boolean {
+  const normalized = message.toLowerCase();
+  return (
+    normalized.includes("method not found") ||
+    normalized.includes("invalid params") ||
+    normalized.includes("unknown method") ||
+    normalized.includes("unrecognized field")
+  );
+}
+
+function isRelinkRequiredMessage(message: string): boolean {
+  const normalized = message.toLowerCase();
+  return (
+    normalized.includes("not registered") ||
+    normalized.includes("unregistered") ||
+    normalized.includes("relink") ||
+    normalized.includes("registration")
+  );
+}
+
+function isRuntimeTransportMessage(message: string): boolean {
+  const normalized = message.toLowerCase();
+  return (
+    normalized.includes("timeout") ||
+    normalized.includes("http ") ||
+    normalized.includes("fetch failed") ||
+    normalized.includes("econn") ||
+    normalized.includes("enotfound") ||
+    normalized.includes("socket") ||
+    normalized.includes("connect ")
+  );
 }
 
 function wrapRpcError(method: string, error: unknown, timeoutMs: number): Error {

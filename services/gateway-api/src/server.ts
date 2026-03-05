@@ -4,9 +4,11 @@ import { ConfigValidationError, loadAppConfig } from "./config/app-config.js";
 import { createDbClient } from "./db/client.js";
 import { DrizzleAccountRepository, DrizzleApiKeyRepository, DrizzleLinkSessionRepository } from "./db/repositories/index.js";
 import { ApiKeyAuthenticator } from "./http/auth/api-key-authenticator.js";
+import { AccountHealthResolver } from "./lib/account-health-resolver.js";
 import { logBootstrapFailure } from "./lib/logger.js";
 import { createProcessReadinessCheck } from "./lib/readiness.js";
 import { createSignalRuntimeReadinessCheck } from "./lib/signal-runtime-readiness.js";
+import v1AccountsRoute from "./routes/v1-accounts.js";
 import v1LinkSessionsRoute from "./routes/v1-link-sessions.js";
 
 export async function startServer(): Promise<void> {
@@ -35,6 +37,19 @@ export async function startServer(): Promise<void> {
     readinessChecks,
     apiKeyAuthenticator,
     registerV1Routes: async (v1) => {
+      const accountHealthResolver = new AccountHealthResolver({
+        accountRepository,
+        signalRuntimeClient,
+        ttlSeconds: config.accountHealthCacheTtlSeconds ?? 30,
+        onPersistError: ({ accountId, error }) => {
+          v1.log.warn({ accountId, err: error }, "failed to persist account health snapshot");
+        }
+      });
+
+      await v1.register(v1AccountsRoute, {
+        accountRepository,
+        accountHealthResolver
+      });
       await v1.register(v1LinkSessionsRoute, {
         linkSessionRepository,
         accountRepository,

@@ -357,6 +357,50 @@ Expected:
 - HTTP `200`
 - returns the same logical account linkage (idempotent outcome).
 
+## Accounts endpoint (Phase 1.5)
+
+`GET /v1/accounts`
+
+Auth:
+- `Authorization: Bearer <tenant_api_key>`
+
+Success response (`200`):
+
+```json
+{
+  "accounts": [
+    {
+      "accountId": "uuid",
+      "e164": "+14155552671",
+      "health": "connected",
+      "lastHealthCheckedAt": "2026-03-05T03:00:00.000Z"
+    }
+  ]
+}
+```
+
+Phase 1.5 behavior:
+- accounts are returned in `created_at` ascending order.
+- health uses a DB-backed TTL cache (`ACCOUNT_HEALTH_CACHE_TTL_SECONDS`, default `30`).
+- stale accounts are probed live against the runtime.
+- explicit account-loss signals map to `relink_required`.
+- runtime outages do not fail the endpoint; cached/stale health is returned and unresolved accounts degrade gracefully.
+
+## Phase 1.5 smoke checks
+
+1. List linked accounts:
+
+```bash
+curl -sS -i \
+  -X GET "http://127.0.0.1:3000/v1/accounts" \
+  -H "Authorization: Bearer <seeded_api_key>"
+```
+
+Expected:
+- HTTP `200`
+- body includes `accounts`
+- linked accounts include `accountId`, `e164`, `health`, and `lastHealthCheckedAt`
+
 ## Logging baseline
 
 - Structured JSON logs via Fastify/Pino.

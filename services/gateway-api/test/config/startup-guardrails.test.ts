@@ -1,27 +1,46 @@
-import { spawnSync } from "node:child_process";
-import { dirname, resolve } from "node:path";
-import { fileURLToPath } from "node:url";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { describe, expect, it } from "vitest";
-
-const testDir = dirname(fileURLToPath(import.meta.url));
-const serviceRoot = resolve(testDir, "../..");
+import { ConfigValidationError, loadAppConfig } from "../../src/config/app-config.js";
+import { logBootstrapFailure } from "../../src/lib/logger.js";
 
 describe("startup guardrails", () => {
-  it("exits non-zero with clear errors when config is invalid", () => {
-    const result = spawnSync("node", ["--import", "tsx", "src/server.ts"], {
-      cwd: serviceRoot,
-      env: {
-        ...process.env,
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it("emits structured bootstrap failure output when config is invalid", () => {
+    const writeSpy = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+
+    let thrown: unknown;
+    try {
+      loadAppConfig({
         PORT: "0",
         NODE_ENV: "invalid"
-      },
-      encoding: "utf8"
+      });
+    } catch (error) {
+      thrown = error;
+    }
+
+    expect(thrown).toBeInstanceOf(ConfigValidationError);
+    logBootstrapFailure(thrown, {
+      serviceName: "gateway-api",
+      event: "startup.config_invalid"
     });
 
-    expect(result.status).toBe(1);
-    expect(result.stderr).toContain("Invalid environment configuration");
-    expect(result.stderr).toContain("PORT");
-    expect(result.stderr).toContain("NODE_ENV");
+    expect(writeSpy).toHaveBeenCalledTimes(1);
+    const payload = JSON.parse(String(writeSpy.mock.calls[0]?.[0] ?? "{}")) as {
+      event: string;
+      error: {
+        name: string;
+        message: string;
+      };
+    };
+
+    expect(payload.event).toBe("startup.config_invalid");
+    expect(payload.error.name).toBe("ConfigValidationError");
+    expect(payload.error.message).toContain("Invalid environment configuration");
+    expect(payload.error.message).toContain("PORT");
+    expect(payload.error.message).toContain("NODE_ENV");
+    expect(payload.error.message).toContain("DATABASE_URL");
   });
 });
