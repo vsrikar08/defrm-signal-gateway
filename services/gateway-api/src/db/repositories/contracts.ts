@@ -1,8 +1,10 @@
-import type { Account, ApiKey, LinkSession, Tenant } from "../schema.js";
+import type { Account, ApiKey, IncomingEvent, LinkSession, OutboundMessage, Tenant } from "../schema.js";
 
 export type ApiKeyStatus = "active" | "revoked";
 export type LinkSessionStatus = "pending" | "completed" | "expired" | "failed" | "superseded";
 export type AccountHealthState = "connected" | "degraded" | "relink_required";
+export type OutboundMessageStatus = "accepted" | "runtime_failed";
+export type OutboundRecipientType = "e164" | "group";
 
 export interface CreateTenantInput {
   name: string;
@@ -75,4 +77,47 @@ export interface AccountRepository {
     checkedAt: Date;
     errorMessage?: string | null;
   }): Promise<Account | null>;
+}
+
+export interface CreateOutboundMessageInput {
+  tenantId: string;
+  accountId: string;
+  clientMessageId: string;
+  recipientType: OutboundRecipientType;
+  recipientE164?: string | null;
+  recipientGroupId?: string | null;
+  textBody: string;
+  status?: OutboundMessageStatus;
+  runtimeReceipt?: string | null;
+  runtimeTimestampMs?: number | null;
+  errorCode?: string | null;
+  updatedAt?: Date;
+}
+
+export interface OutboundMessageRepository {
+  create(input: CreateOutboundMessageInput): Promise<OutboundMessage>;
+  findByTenantAndClientMessageId(tenantId: string, clientMessageId: string): Promise<OutboundMessage | null>;
+}
+
+export interface CreateIncomingEventInput {
+  eventId: string;
+  tenantId: string;
+  accountId: string;
+  eventType: string;
+  receivedAt: Date;
+  payloadJson: unknown;
+  updatedAt?: Date;
+}
+
+export interface ListIncomingEventsByCursorInput {
+  tenantId: string;
+  afterCursorSeq?: bigint | null;
+  limit: number;
+  accountId?: string;
+}
+
+export interface IncomingEventRepository {
+  create(input: CreateIncomingEventInput): Promise<IncomingEvent>;
+  findByTenantAndEventId(tenantId: string, eventId: string): Promise<IncomingEvent | null>;
+  listByCursor(input: ListIncomingEventsByCursorInput): Promise<IncomingEvent[]>;
 }

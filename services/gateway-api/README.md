@@ -20,7 +20,7 @@ pnpm --filter gateway-api test
 pnpm --filter gateway-api build
 ```
 
-## Database migrations (Phase 1.1)
+## Database migrations
 
 Drizzle schema and migrations are in:
 - `services/gateway-api/src/db/schema.ts`
@@ -47,6 +47,55 @@ cd services/gateway-api
 DATABASE_URL=postgresql://postgres:password@localhost:5432/signal_gateway pnpm db:rollback:phase1
 ```
 
+Phase 2.1 local rollback helper:
+
+```bash
+cd services/gateway-api
+DATABASE_URL=postgresql://postgres:password@localhost:5432/signal_gateway pnpm db:rollback:phase2
+```
+
+Notes:
+- This is a local reset helper, not a general down-migration framework.
+- It assumes the Phase 2.1 migration is the latest applied migration in `drizzle.__drizzle_migrations`.
+
+Phase 2.1 DB smoke:
+
+```bash
+cd services/gateway-api
+DATABASE_URL=postgresql://postgres:password@localhost:5432/signal_gateway pnpm db:smoke:phase2
+```
+
+The smoke script verifies:
+- duplicate `(tenant_id, client_message_id)` is rejected
+- `incoming_events.cursor_seq` is strictly increasing
+- cursor reads remain tenant-scoped, ascending, and account-filterable
+
+## Phase 2.2 transport status
+
+Phase 2.2 adds internal transport primitives only:
+- `HttpSignalRuntimeClient.sendText(...)`
+- `HttpSignalRuntimeClient.consumeEvents(...)`
+- runtime SSE stream at `GET /api/v1/events`
+
+Current non-goals in this slice:
+- no public `POST /v1/messages/send` route yet
+- no ingestion worker started during `gateway-api` boot
+- no event persistence, normalization, or replay behavior yet
+
+The stream is intended for later Phase 2.3/2.4 work and does not guarantee event durability by itself.
+
+Focused transport tests:
+
+```bash
+cd services/gateway-api
+pnpm test -- test/clients/signal-runtime-client.test.ts test/integration/runtime-server-events.test.ts
+```
+
+These tests cover:
+- direct and group send payload mapping
+- SSE parsing and reconnect behavior
+- `signal-runtime` `/api/v1/events` fan-out using a fake `signal-cli` fixture
+
 ## Phase 1 seed utility
 
 Create one tenant + one active API key:
@@ -65,6 +114,24 @@ Output includes:
 - raw `apiKey` (`sgk_live_<prefix>_<secret>`)
 
 The raw API key is only printed by the seed command; store it when generated.
+
+## Manual API-key operations
+
+Hash a raw API key for manual DB inserts or verification:
+
+```bash
+cd services/gateway-api
+RAW_API_KEY='sgk_live_abc123_abcdefghijklmnopqrstuvwxyz' \
+API_KEY_PEPPER='change-me' \
+pnpm api-key:hash
+```
+
+Expected output:
+- `keyPrefix=<prefix>`
+- `keyHash=<sha256>`
+
+For the full manual create/revoke SQL workflow, use:
+- `AppInfo/Signal-Gateway-Phase-1-Verification-Runbook.md`
 
 ## Railway deployment baseline (Phase 0.5)
 
@@ -95,6 +162,9 @@ Notes:
 
 Phase 0 verification runbook:
 - `AppInfo/Signal-Gateway-Phase-0-Verification-Runbook.md`
+
+Phase 1 verification runbook:
+- `AppInfo/Signal-Gateway-Phase-1-Verification-Runbook.md`
 
 ## Environment contract
 
@@ -312,9 +382,12 @@ Error envelope:
 ```json
 {
   "error": {
-    "code": "VALIDATION_ERROR|RUNTIME_UNAVAILABLE|LINK_SESSION_NOT_FOUND|LINK_SESSION_EXPIRED|LINK_SESSION_NOT_PENDING",
+    "code": "VALIDATION_ERROR|RUNTIME_UNAVAILABLE|LINK_SESSION_AWAITING_SCAN|LINK_SESSION_NOT_FOUND|LINK_SESSION_EXPIRED|LINK_SESSION_NOT_PENDING",
     "message": "string",
-    "requestId": "uuid"
+    "requestId": "uuid",
+    "details": {
+      "expiresAt": "2026-03-04T18:40:00.000Z"
+    }
   }
 }
 ```
@@ -323,6 +396,7 @@ Phase 1.4 behavior:
 - session must exist and belong to authenticated tenant (`404` otherwise).
 - `pending` sessions are completable until `expiresAt`.
 - completion after expiry marks session `expired` and returns `409 LINK_SESSION_EXPIRED`.
+- if `finishLink` times out but runtime health is still up, gateway returns `409 LINK_SESSION_AWAITING_SCAN` with `details.expiresAt`.
 - non-pending states (`superseded`, `failed`, `expired`) return `409 LINK_SESSION_NOT_PENDING`.
 - repeated completion for an already `completed` session is idempotent and returns existing account payload.
 - if a completed session has missing account row drift, gateway re-runs `finishLink` and recovers account linkage.
@@ -400,6 +474,9 @@ Expected:
 - HTTP `200`
 - body includes `accounts`
 - linked accounts include `accountId`, `e164`, `health`, and `lastHealthCheckedAt`
+
+For the full end-to-end Phase 1 operator checklist, including link completion, API-key lifecycle SQL, and troubleshooting:
+- `AppInfo/Signal-Gateway-Phase-1-Verification-Runbook.md`
 
 ## Logging baseline
 

@@ -15,6 +15,13 @@
       "when": 1772643497988,
       "tag": "0001_fluffy_yellow_claw",
       "breakpoints": true
+    },
+    {
+      "idx": 2,
+      "version": "7",
+      "when": 1773069458406,
+      "tag": "0002_narrow_ben_grimm",
+      "breakpoints": true
     }
   ]
 }

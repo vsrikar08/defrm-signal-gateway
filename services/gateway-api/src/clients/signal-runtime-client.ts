@@ -2,9 +2,11 @@ import { randomUUID } from "node:crypto";
 
 const MAX_CHECK_ATTEMPTS = 3;
 const BACKOFF_BASE_MS = [100, 300] as const;
+const STREAM_RECONNECT_DELAYS_MS = [500, 1000, 2000, 4000, 8000, 16000, 30000] as const;
 const MIN_PER_ATTEMPT_TIMEOUT_MS = 250;
 const CHECK_PATH = "/api/v1/check";
 const RPC_PATH = "/api/v1/rpc";
+const EVENTS_PATH = "/api/v1/events";
 const JSON_RPC_VERSION = "2.0";
 const E164_PATTERN = /^\+[1-9]\d{1,14}$/;
 
@@ -31,10 +33,41 @@ export interface ProbeAccountResult {
   errorMessage?: string;
 }
 
+export type RuntimeTextRecipient = { type: "e164"; e164: string } | { type: "group"; groupId: string };
+
+export interface SendTextInput {
+  accountE164: string;
+  text: string;
+  recipient: RuntimeTextRecipient;
+}
+
+export interface SendTextResult {
+  runtimeTimestampMs?: number;
+  runtimeReceipt?: string;
+}
+
+export interface SignalRuntimeStreamEvent {
+  receivedAt: string;
+  notification: Record<string, unknown>;
+}
+
+export interface ConsumeEventsOptions {
+  onEvent(event: SignalRuntimeStreamEvent): void | Promise<void>;
+  onReconnectAttempt?(input: { attempt: number; delayMs: number; error: Error }): void | Promise<void>;
+  signal?: AbortSignal;
+}
+
+export interface RuntimeEventConsumerHandle {
+  close(): void;
+  done: Promise<void>;
+}
+
 export interface SignalRuntimeClient extends SignalRuntimeHealthClient {
   startLink(input: StartLinkInput): Promise<{ deviceLinkUri: string }>;
   finishLink(input: FinishLinkInput): Promise<{ e164: string; externalAccountRef?: string }>;
   probeAccount(input: ProbeAccountInput): Promise<ProbeAccountResult>;
+  sendText(input: SendTextInput): Promise<SendTextResult>;
+  consumeEvents(options: ConsumeEventsOptions): RuntimeEventConsumerHandle;
 }
 
 interface HttpSignalRuntimeClientConfig {
@@ -69,6 +102,16 @@ export class SignalRuntimeRpcError extends Error {
   }
 }
 
+export class SignalRuntimeRpcTimeoutError extends SignalRuntimeRpcError {
+  readonly timeoutMs: number;
+
+  constructor(method: string, timeoutMs: number, message: string, options?: { cause?: unknown }) {
+    super(method, message, options);
+    this.name = "SignalRuntimeRpcTimeoutError";
+    this.timeoutMs = timeoutMs;
+  }
+}
+
 export class SignalRuntimeAccountProbeUnavailableError extends Error {
   constructor(message: string, options?: { cause?: unknown }) {
     super(message, options?.cause === undefined ? undefined : { cause: options.cause });
@@ -79,6 +122,7 @@ export class SignalRuntimeAccountProbeUnavailableError extends Error {
 export class HttpSignalRuntimeClient implements SignalRuntimeClient {
   private readonly checkEndpoint: string;
   private readonly rpcEndpoint: string;
+  private readonly eventsEndpoint: string;
   private readonly timeoutMs: number;
   private readonly timeoutPerAttemptMs: number;
   private readonly fetchFn: typeof fetch;
@@ -89,6 +133,7 @@ export class HttpSignalRuntimeClient implements SignalRuntimeClient {
   constructor(config: HttpSignalRuntimeClientConfig, deps: HttpSignalRuntimeClientDependencies = {}) {
     this.checkEndpoint = buildCheckEndpoint(config.baseUrl);
     this.rpcEndpoint = buildRpcEndpoint(config.baseUrl);
+    this.eventsEndpoint = buildEventsEndpoint(config.baseUrl);
     this.timeoutMs = config.timeoutMs;
     this.timeoutPerAttemptMs = Math.max(
       MIN_PER_ATTEMPT_TIMEOUT_MS,
@@ -209,6 +254,37 @@ export class HttpSignalRuntimeClient implements SignalRuntimeClient {
     }
   }
 
+  async sendText(input: SendTextInput): Promise<SendTextResult> {
+    const result = await this.callRpc("send", buildSendTextParams(input));
+    if (!isRecord(result)) {
+      return {};
+    }
+
+    const runtimeTimestampMs = extractOptionalIntegerLike(result.timestampMs) ?? extractOptionalIntegerLike(result.timestamp);
+    const runtimeReceipt =
+      extractOptionalNonEmptyString(result.receipt) ??
+      extractOptionalNonEmptyString(result.messageId) ??
+      extractOptionalNonEmptyString(result.id);
+
+    return {
+      ...(runtimeTimestampMs === undefined ? {} : { runtimeTimestampMs }),
+      ...(runtimeReceipt === undefined ? {} : { runtimeReceipt })
+    };
+  }
+
+  consumeEvents(options: ConsumeEventsOptions): RuntimeEventConsumerHandle {
+    const controller = new AbortController();
+    const signal = composeAbortSignals(controller.signal, options.signal);
+    const done = this.runConsumeEventsLoop(options, signal);
+
+    return {
+      close: () => {
+        controller.abort();
+      },
+      done
+    };
+  }
+
   private async fallbackProbeViaRuntimeCheck(message: string, cause: SignalRuntimeRpcError): Promise<ProbeAccountResult> {
     try {
       await this.check();
@@ -275,15 +351,215 @@ export class HttpSignalRuntimeClient implements SignalRuntimeClient {
       return json.result;
     } catch (error) {
       const wrapped = wrapRpcError(method, error, this.timeoutMs);
+      if (wrapped instanceof SignalRuntimeRpcTimeoutError) {
+        throw wrapped;
+      }
       throw new SignalRuntimeRpcError(method, wrapped.message, { cause: wrapped });
     } finally {
       clearTimeout(timer);
     }
   }
+
+  private async runConsumeEventsLoop(options: ConsumeEventsOptions, signal: AbortSignal): Promise<void> {
+    let attempt = 0;
+
+    while (!signal.aborted) {
+      try {
+        await this.consumeEventsOnce(options, signal);
+        if (!signal.aborted) {
+          throw new Error("signal-runtime events stream ended");
+        }
+      } catch (error) {
+        if (signal.aborted || isAbortError(error)) {
+          return;
+        }
+
+        attempt += 1;
+        const reconnectError = normalizeError(error, "signal-runtime events stream failed");
+        const delayMs = computeStreamReconnectDelayMs(attempt, this.random);
+        await options.onReconnectAttempt?.({
+          attempt,
+          delayMs,
+          error: reconnectError
+        });
+        await sleepWithAbort(delayMs, signal);
+      }
+    }
+  }
+
+  private async consumeEventsOnce(options: ConsumeEventsOptions, signal: AbortSignal): Promise<void> {
+    const response = await this.fetchFn(this.eventsEndpoint, {
+      method: "GET",
+      headers: {
+        accept: "text/event-stream"
+      },
+      signal
+    });
+
+    if (!response.ok) {
+      throw new Error(`HTTP ${response.status} from signal-runtime events endpoint`);
+    }
+
+    if (response.body === null) {
+      throw new Error("signal-runtime events endpoint returned no body");
+    }
+
+    const reader = response.body.getReader();
+    const decoder = new TextDecoder();
+    let buffer = "";
+    let eventName: string | undefined;
+    const dataLines: string[] = [];
+
+    try {
+      while (!signal.aborted) {
+        const { done, value } = await reader.read();
+
+        if (done) {
+          break;
+        }
+
+        buffer += decoder.decode(value, { stream: true });
+        let newlineIndex = buffer.indexOf("\n");
+
+        while (newlineIndex !== -1) {
+          const rawLine = buffer.slice(0, newlineIndex);
+          buffer = buffer.slice(newlineIndex + 1);
+          await this.processSseLine(rawLine.replace(/\r$/, ""), {
+            eventName,
+            dataLines,
+            onDispatch: async (nextEventName) => {
+              eventName = nextEventName;
+              await dispatchSseEvent(dataLines, options.onEvent);
+              dataLines.length = 0;
+            },
+            onEventName: (nextEventName) => {
+              eventName = nextEventName;
+            }
+          });
+          newlineIndex = buffer.indexOf("\n");
+        }
+      }
+
+      buffer += decoder.decode();
+      if (buffer.length > 0) {
+        await this.processSseLine(buffer.replace(/\r$/, ""), {
+          eventName,
+          dataLines,
+          onDispatch: async (nextEventName) => {
+            eventName = nextEventName;
+            await dispatchSseEvent(dataLines, options.onEvent);
+            dataLines.length = 0;
+          },
+          onEventName: (nextEventName) => {
+            eventName = nextEventName;
+          }
+        });
+      }
+
+      if (dataLines.length > 0) {
+        await dispatchSseEvent(dataLines, options.onEvent);
+      }
+    } finally {
+      try {
+        await reader.cancel();
+      } catch {
+        // Ignore reader cancellation errors during reconnect/shutdown.
+      }
+    }
+  }
+
+  private async processSseLine(
+    line: string,
+    input: {
+      eventName: string | undefined;
+      dataLines: string[];
+      onDispatch(nextEventName: undefined): Promise<void>;
+      onEventName(nextEventName: string | undefined): void;
+    }
+  ): Promise<void> {
+    if (line.length === 0) {
+      await input.onDispatch(undefined);
+      return;
+    }
+
+    if (line.startsWith(":")) {
+      return;
+    }
+
+    if (line.startsWith("event:")) {
+      input.onEventName(line.slice("event:".length).trim());
+      return;
+    }
+
+    if (line.startsWith("data:")) {
+      input.dataLines.push(line.slice("data:".length).trimStart());
+    }
+  }
+}
+
+function buildSendTextParams(input: SendTextInput): Record<string, unknown> {
+  const base = {
+    account: input.accountE164,
+    message: input.text
+  };
+
+  if (input.recipient.type === "e164") {
+    return {
+      ...base,
+      recipient: [input.recipient.e164]
+    };
+  }
+
+  return {
+    ...base,
+    groupId: input.recipient.groupId
+  };
+}
+
+async function dispatchSseEvent(
+  dataLines: readonly string[],
+  onEvent: (event: SignalRuntimeStreamEvent) => void | Promise<void>
+): Promise<void> {
+  if (dataLines.length === 0) {
+    return;
+  }
+
+  const rawPayload = dataLines.join("\n");
+
+  try {
+    const parsed = JSON.parse(rawPayload);
+    if (!isSignalRuntimeStreamEvent(parsed)) {
+      console.warn("dropping malformed signal-runtime SSE payload");
+      return;
+    }
+
+    await onEvent(parsed);
+  } catch (error) {
+    const message = error instanceof Error ? error.message : "unknown parse error";
+    console.warn(`dropping malformed signal-runtime SSE payload: ${message}`);
+  }
+}
+
+function isSignalRuntimeStreamEvent(value: unknown): value is SignalRuntimeStreamEvent {
+  if (!isRecord(value)) {
+    return false;
+  }
+
+  return typeof value.receivedAt === "string" && isRecord(value.notification);
 }
 
 function computeBackoffDelayMs(attempt: number, random: () => number): number {
   const baseDelay = BACKOFF_BASE_MS[attempt - 1];
+  if (baseDelay === undefined) {
+    return 0;
+  }
+
+  const jitterFactor = 0.8 + random() * 0.4;
+  return Math.round(baseDelay * jitterFactor);
+}
+
+function computeStreamReconnectDelayMs(attempt: number, random: () => number): number {
+  const baseDelay = STREAM_RECONNECT_DELAYS_MS[Math.min(attempt - 1, STREAM_RECONNECT_DELAYS_MS.length - 1)];
   if (baseDelay === undefined) {
     return 0;
   }
@@ -310,6 +586,10 @@ function buildCheckEndpoint(baseUrl: string): string {
 
 function buildRpcEndpoint(baseUrl: string): string {
   return new URL(RPC_PATH, ensureTrailingSlash(baseUrl)).toString();
+}
+
+function buildEventsEndpoint(baseUrl: string): string {
+  return new URL(EVENTS_PATH, ensureTrailingSlash(baseUrl)).toString();
 }
 
 function ensureTrailingSlash(value: string): string {
@@ -348,6 +628,21 @@ function extractOptionalNonEmptyString(value: unknown): string | undefined {
   }
 
   return trimmed;
+}
+
+function extractOptionalIntegerLike(value: unknown): number | undefined {
+  if (typeof value === "number" && Number.isInteger(value)) {
+    return value;
+  }
+
+  if (typeof value === "string" && value.trim().length > 0) {
+    const parsed = Number(value);
+    if (Number.isInteger(parsed)) {
+      return parsed;
+    }
+  }
+
+  return undefined;
 }
 
 function normalizeRpcFailureMessage(message: string, method: string): string {
@@ -394,7 +689,9 @@ function isRuntimeTransportMessage(message: string): boolean {
 
 function wrapRpcError(method: string, error: unknown, timeoutMs: number): Error {
   if (isAbortError(error)) {
-    return new Error(`signal-runtime ${method} timeout after ${timeoutMs}ms`);
+    return new SignalRuntimeRpcTimeoutError(method, timeoutMs, `signal-runtime ${method} timeout after ${timeoutMs}ms`, {
+      cause: error
+    });
   }
 
   if (error instanceof Error) {
@@ -410,6 +707,52 @@ function isAbortError(error: unknown): boolean {
       ? error.name === "AbortError"
       : error instanceof Error && error.name === "AbortError"
   );
+}
+
+function composeAbortSignals(...signals: Array<AbortSignal | undefined>): AbortSignal {
+  const controller = new AbortController();
+  const abort = () => {
+    controller.abort();
+  };
+
+  for (const signal of signals) {
+    if (signal === undefined) {
+      continue;
+    }
+
+    if (signal.aborted) {
+      controller.abort();
+      break;
+    }
+
+    signal.addEventListener("abort", abort, { once: true });
+  }
+
+  return controller.signal;
+}
+
+function normalizeError(error: unknown, fallbackMessage: string): Error {
+  return error instanceof Error ? error : new Error(fallbackMessage);
+}
+
+function sleepWithAbort(ms: number, signal: AbortSignal): Promise<void> {
+  if (signal.aborted) {
+    return Promise.reject(new DOMException("The operation was aborted.", "AbortError"));
+  }
+
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => {
+      signal.removeEventListener("abort", onAbort);
+      resolve();
+    }, ms);
+
+    const onAbort = () => {
+      clearTimeout(timer);
+      reject(new DOMException("The operation was aborted.", "AbortError"));
+    };
+
+    signal.addEventListener("abort", onAbort, { once: true });
+  });
 }
 
 function defaultSleep(ms: number): Promise<void> {

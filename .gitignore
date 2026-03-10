@@ -4,3 +4,4 @@ node_modules/
 dist/
 coverage/
 .DS_Store
+AppInfo/staging_sector_tennant_and_api_keys.md

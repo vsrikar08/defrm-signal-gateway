@@ -5,6 +5,7 @@ import { createDbClient } from "./db/client.js";
 import { DrizzleAccountRepository, DrizzleApiKeyRepository, DrizzleLinkSessionRepository } from "./db/repositories/index.js";
 import { ApiKeyAuthenticator } from "./http/auth/api-key-authenticator.js";
 import { AccountHealthResolver } from "./lib/account-health-resolver.js";
+import { LinkSessionFinishWaiter } from "./lib/link-session-finish-waiter.js";
 import { logBootstrapFailure } from "./lib/logger.js";
 import { createProcessReadinessCheck } from "./lib/readiness.js";
 import { createSignalRuntimeReadinessCheck } from "./lib/signal-runtime-readiness.js";
@@ -24,6 +25,14 @@ export async function startServer(): Promise<void> {
   const signalRuntimeClient = new HttpSignalRuntimeClient({
     baseUrl: config.signalRuntime.baseUrl,
     timeoutMs: config.signalRuntime.timeoutMs
+  });
+  const linkSessionTtlSeconds = config.linkSessionTtlSeconds ?? 600;
+  const signalRuntimeLinkWaitClient = new HttpSignalRuntimeClient({
+    baseUrl: config.signalRuntime.baseUrl,
+    timeoutMs: Math.max(config.signalRuntime.timeoutMs, linkSessionTtlSeconds * 1000 + 5000)
+  });
+  const linkSessionFinishWaiter = new LinkSessionFinishWaiter({
+    runtimeClient: signalRuntimeLinkWaitClient
   });
 
   const readinessChecks = [
@@ -54,7 +63,8 @@ export async function startServer(): Promise<void> {
         linkSessionRepository,
         accountRepository,
         signalRuntimeClient,
-        linkSessionTtlSeconds: config.linkSessionTtlSeconds ?? 600
+        linkSessionFinishWaiter,
+        linkSessionTtlSeconds
       });
     }
   });
