@@ -24,6 +24,26 @@ export class DrizzleIncomingEventRepository implements IncomingEventRepository {
     return rows[0]!;
   }
 
+  async insertIfAbsent(input: CreateIncomingEventInput): Promise<IncomingEvent | null> {
+    const rows = await this.db
+      .insert(incomingEvents)
+      .values({
+        eventId: input.eventId,
+        tenantId: input.tenantId,
+        accountId: input.accountId,
+        eventType: input.eventType,
+        receivedAt: input.receivedAt,
+        payloadJson: input.payloadJson,
+        ...(input.updatedAt === undefined ? {} : { updatedAt: input.updatedAt })
+      })
+      .onConflictDoNothing({
+        target: [incomingEvents.tenantId, incomingEvents.eventId]
+      })
+      .returning();
+
+    return rows[0] ?? null;
+  }
+
   async findByTenantAndEventId(tenantId: string, eventId: string): Promise<IncomingEvent | null> {
     const rows = await this.db
       .select()
