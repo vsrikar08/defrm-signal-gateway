@@ -68,6 +68,7 @@ export interface UpsertLinkedAccountInput {
 export interface AccountRepository {
   create(input: CreateAccountInput): Promise<Account>;
   upsertLinkedAccount(input: UpsertLinkedAccountInput): Promise<Account>;
+  findByTenantAndId(tenantId: string, accountId: string): Promise<Account | null>;
   findByTenantAndE164(tenantId: string, e164: string): Promise<Account | null>;
   findByTenantAndLinkSessionId(tenantId: string, linkSessionId: string): Promise<Account | null>;
   listByTenant(tenantId: string): Promise<Account[]>;

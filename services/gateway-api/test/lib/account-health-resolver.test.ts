@@ -201,6 +201,7 @@ function createRepository(): {
     upsertLinkedAccount: async () => {
       throw new Error("not implemented");
     },
+    findByTenantAndId: async () => null,
     findByTenantAndE164: async () => null,
     findByTenantAndLinkSessionId: async () => null,
     listByTenant: async () => [],

@@ -1,11 +1,11 @@
 import { and, asc, eq } from "drizzle-orm";
 
-import type { GatewayDb } from "../client.js";
+import type { GatewayDbExecutor } from "../client.js";
 import { accounts, type Account } from "../schema.js";
 import type { AccountRepository, CreateAccountInput, UpsertLinkedAccountInput } from "./contracts.js";
 
 export class DrizzleAccountRepository implements AccountRepository {
-  constructor(private readonly db: GatewayDb) {}
+  constructor(private readonly db: GatewayDbExecutor) {}
 
   async create(input: CreateAccountInput): Promise<Account> {
     const rows = await this.db
@@ -46,6 +46,16 @@ export class DrizzleAccountRepository implements AccountRepository {
       .returning();
 
     return rows[0]!;
+  }
+
+  async findByTenantAndId(tenantId: string, accountId: string): Promise<Account | null> {
+    const rows = await this.db
+      .select()
+      .from(accounts)
+      .where(and(eq(accounts.tenantId, tenantId), eq(accounts.id, accountId)))
+      .limit(1);
+
+    return rows[0] ?? null;
   }
 
   async findByTenantAndE164(tenantId: string, e164: string): Promise<Account | null> {
