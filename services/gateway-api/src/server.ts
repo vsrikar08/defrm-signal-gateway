@@ -12,6 +12,7 @@ import {
 import { ApiKeyAuthenticator } from "./http/auth/api-key-authenticator.js";
 import { AccountHealthResolver } from "./lib/account-health-resolver.js";
 import { InboundIngestionWorker } from "./lib/inbound-ingestion-worker.js";
+import { IncomingEventsService } from "./lib/incoming-events-service.js";
 import { LinkSessionFinishWaiter } from "./lib/link-session-finish-waiter.js";
 import { logBootstrapFailure } from "./lib/logger.js";
 import {
@@ -21,6 +22,7 @@ import {
 import { createProcessReadinessCheck } from "./lib/readiness.js";
 import { createSignalRuntimeReadinessCheck } from "./lib/signal-runtime-readiness.js";
 import v1AccountsRoute from "./routes/v1-accounts.js";
+import v1EventsRoute from "./routes/v1-events.js";
 import v1LinkSessionsRoute from "./routes/v1-link-sessions.js";
 import v1MessagesRoute from "./routes/v1-messages.js";
 
@@ -54,6 +56,10 @@ export async function startServer(): Promise<void> {
     signalRuntimeClient,
     lockRunner: createPostgresOutboundMessageLockRunner(dbClient.db)
   });
+  const incomingEventsService = new IncomingEventsService({
+    accountRepository,
+    incomingEventRepository
+  });
 
   const readinessChecks = [
     createProcessReadinessCheck(),
@@ -78,6 +84,9 @@ export async function startServer(): Promise<void> {
       await v1.register(v1AccountsRoute, {
         accountRepository,
         accountHealthResolver
+      });
+      await v1.register(v1EventsRoute, {
+        incomingEventsService
       });
       await v1.register(v1MessagesRoute, {
         outboundMessageService
