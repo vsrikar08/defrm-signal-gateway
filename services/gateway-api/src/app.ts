@@ -49,7 +49,8 @@ export function createApp(options: CreateAppOptions = {}): FastifyInstance {
         error: {
           code: error.code,
           message: error.message,
-          requestId: request.id
+          requestId: request.id,
+          ...(error.details === undefined ? {} : { details: error.details })
         }
       });
       return;

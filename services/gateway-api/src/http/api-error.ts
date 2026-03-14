@@ -1,6 +1,8 @@
 export type ApiErrorCode =
   | "VALIDATION_ERROR"
   | "RUNTIME_UNAVAILABLE"
+  | "LINK_SESSION_AWAITING_SCAN"
+  | "LINK_SESSION_STATE_LOST"
   | "LINK_SESSION_NOT_FOUND"
   | "LINK_SESSION_EXPIRED"
   | "LINK_SESSION_NOT_PENDING";
@@ -8,11 +10,18 @@ export type ApiErrorCode =
 export class ApiError extends Error {
   readonly code: ApiErrorCode;
   readonly statusCode: number;
+  readonly details: Record<string, unknown> | undefined;
 
-  constructor(code: ApiErrorCode, statusCode: number, message: string, options?: { cause?: unknown }) {
+  constructor(
+    code: ApiErrorCode,
+    statusCode: number,
+    message: string,
+    options?: { cause?: unknown; details?: Record<string, unknown> }
+  ) {
     super(message, options?.cause === undefined ? undefined : { cause: options.cause });
     this.name = "ApiError";
     this.code = code;
     this.statusCode = statusCode;
+    this.details = options?.details;
   }
 }

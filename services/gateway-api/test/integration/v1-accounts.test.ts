@@ -236,7 +236,12 @@ function createRuntimeClient(
     check: async () => ({ ok: true, latencyMs: 1 }),
     startLink: async () => ({ deviceLinkUri: "unused" }),
     finishLink: async () => ({ e164: "+14155550000" }),
-    probeAccount
+    probeAccount,
+    sendText: async () => ({}),
+    consumeEvents: () => ({
+      close: () => {},
+      done: Promise.resolve()
+    })
   };
 }
 

@@ -1,25 +1,26 @@
 # signal-runtime
 
-Private service wrapper for running `signal-cli` in daemon HTTP mode.
+Private service wrapper for running `signal-cli` through a small HTTP adapter.
 
 This service is internal-only and should not expose public ingress. `gateway-api` connects over Railway private networking to call the runtime health endpoint and JSON-RPC API.
 
-## Railway deployment baseline (Phase 0.5)
+## Railway deployment baseline
 
-Phase 0.5 deployment target for this service:
-- Railway service source: prebuilt OCI image `ghcr.io/asamk/signal-cli:latest`
+Current deployment target for this service:
+- Railway service source: `services/signal-runtime/Dockerfile`
 - Service name: `signal-runtime` (locked)
 - Public networking: disabled (private network only)
 - Persistent volume mount path: `/var/lib/signal-cli`
-- Start command (required): `daemon --http=0.0.0.0:8080`
+- Container command: `python3 /app/runtime_server.py`
 
 Why this is used now:
-- No Dockerfile maintenance burden during bootstrap.
-- Keeps API deploy flow source-based while isolating signal-cli runtime behavior.
+- The raw `signal-cli` daemon HTTP JSON-RPC flow was not reliable for the `startLink` / `finishLink` provisioning lifecycle.
+- The wrapper keeps a dedicated `signal-cli jsonRpc` process alive per provisioning session so the in-memory link state survives from QR generation through device approval.
+- Stateless methods like `listAccounts` and `listDevices` still use fresh one-off `signal-cli jsonRpc` calls.
 
 Version/update policy for `latest`:
+- The Dockerfile currently still layers on top of `ghcr.io/asamk/signal-cli:latest`.
 - `latest` can drift without code changes in this repo.
-- As of March 4, 2026, upstream release `v0.14.0` exists, while GHCR semver tags are still published up to `0.13.2`; use `latest` or a tested digest until newer semver tags appear.
 - After every runtime deploy, validate both:
   - `http://127.0.0.1:8080/api/v1/check` from the `signal-runtime` shell.
   - `GET /status` on `gateway-api` (readiness must stay `ready`).
@@ -27,20 +28,39 @@ Version/update policy for `latest`:
 
 ## Runtime contract
 
-`signal-cli` daemon HTTP endpoints used by the gateway:
+HTTP endpoints exposed by this wrapper:
 - `GET /api/v1/check` for runtime health
-- `POST /api/v1/rpc` for JSON-RPC methods
-- `GET /api/v1/events` for SSE event stream (later phases)
+- `POST /api/v1/rpc` for JSON-RPC methods expected by `gateway-api`
+- `GET /api/v1/events` for internal SSE delivery of runtime notifications
+
+Current RPC handling:
+- `startLink`: starts a dedicated persistent `signal-cli jsonRpc` session and stores it by `deviceLinkUri`
+- `finishLink`: resumes the matching persistent provisioning session
+- all other methods: run through a fresh one-off `signal-cli jsonRpc` invocation
+
+Event stream handling:
+- the wrapper remains the only runtime surface; no separate `signal-cli daemon --http` sidecar is introduced in Phase 2.2
+- `/api/v1/events` is synthesized from a dedicated long-lived `signal-cli jsonRpc` subscription session
+- stream format is `text/event-stream` with `event: runtime_event`
+- payload shape:
+  - `receivedAt` (wrapper-generated ISO timestamp)
+  - `notification` (raw JSON-RPC notification payload from the subscription session)
+- heartbeat comments are emitted every 15 seconds as `: keepalive`
+- the Phase 2.2 stream is transport-only; no persistence or replay exists here yet
+- event durability is not guaranteed until Phase 2.4 persists inbound events in `gateway-api`
 
 ## Environment variables
 
 | Variable | Default | Notes |
 | --- | --- | --- |
-| `SIGNAL_CLI_BIN` | `signal-cli` | Path to signal-cli binary |
+| `PORT` | `8080` | HTTP port exposed by the wrapper |
+| `SIGNAL_RUNTIME_BIND` | `0.0.0.0` | HTTP bind address for the wrapper |
+| `SIGNAL_CLI_BIN` | `/opt/signal-cli/bin/signal-cli` | Path to signal-cli binary |
 | `SIGNAL_CLI_CONFIG_DIR` | `/var/lib/signal-cli` | Persistent account/key state directory |
-| `SIGNAL_CLI_HTTP_BIND` | `0.0.0.0` | Bind address for daemon HTTP server |
-| `SIGNAL_CLI_HTTP_PORT` | `8080` | Port for daemon HTTP server |
-| `SIGNAL_CLI_EXTRA_ARGS` | _empty_ | Optional extra daemon args |
+| `CHECK_TIMEOUT_SECONDS` | `5` | Timeout for `/api/v1/check` one-off `listAccounts` probe |
+| `RPC_TIMEOUT_SECONDS` | `20` | Timeout for stateless one-off RPC calls |
+| `PROVISIONING_SESSION_TTL_SECONDS` | `900` | How long to keep a provisioning session process alive |
+| `JANITOR_INTERVAL_SECONDS` | `15` | Cleanup sweep interval for expired provisioning sessions |
 
 ## Persistent volume
 
@@ -49,27 +69,13 @@ Mount a persistent volume at:
 
 Do not use ephemeral storage for this path. Linked device/account state is stored there.
 
-## Start command
+## Container build
 
-Use the included startup wrapper:
+Build from:
+- [Dockerfile](/home/allisonmahmood/Documents/Dev/defrm-signal-gateway/services/signal-runtime/Dockerfile)
 
-```bash
-./start-runtime.sh
-```
-
-Equivalent command:
-
-```bash
-signal-cli --config=/var/lib/signal-cli daemon --http=0.0.0.0:8080
-```
-
-When deployed via the `ghcr.io/asamk/signal-cli` image, use Railway's service start command override:
-
-```bash
-daemon --http=0.0.0.0:8080
-```
-
-The container image entrypoint already executes `signal-cli --config=/var/lib/signal-cli`, so only daemon args are required here.
+Runtime entrypoint:
+- [runtime_server.py](/home/allisonmahmood/Documents/Dev/defrm-signal-gateway/services/signal-runtime/runtime_server.py)
 
 ## Smoke checks
 
@@ -79,7 +85,7 @@ Canonical smoke/evidence workflow:
 From within `signal-runtime`:
 
 ```bash
-curl -i "http://127.0.0.1:${SIGNAL_CLI_HTTP_PORT:-8080}/api/v1/check"
+curl -i "http://127.0.0.1:${PORT:-8080}/api/v1/check"
 ```
 
 From `gateway-api` service shell (private network path):
@@ -87,3 +93,14 @@ From `gateway-api` service shell (private network path):
 ```bash
 curl -i "http://signal-runtime.railway.internal:8080/api/v1/check"
 ```
+
+Event stream smoke:
+
+```bash
+curl -N "http://127.0.0.1:${PORT:-8080}/api/v1/events"
+```
+
+Expected:
+- HTTP `200`
+- `content-type: text/event-stream`
+- periodic `: keepalive` comments when idle

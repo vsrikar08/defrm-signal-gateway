@@ -3,7 +3,10 @@ import { randomUUID } from "node:crypto";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { createApp } from "../../src/app.js";
-import type { SignalRuntimeClient } from "../../src/clients/signal-runtime-client.js";
+import {
+  SignalRuntimeRpcTimeoutError,
+  type SignalRuntimeClient
+} from "../../src/clients/signal-runtime-client.js";
 import type {
   AccountRepository,
   ApiKeyRepository,
@@ -12,6 +15,7 @@ import type {
 import type { Account, ApiKey, LinkSession } from "../../src/db/schema.js";
 import { ApiKeyAuthenticator } from "../../src/http/auth/api-key-authenticator.js";
 import { hashApiKey } from "../../src/lib/api-key.js";
+import { LinkSessionFinishWaiter } from "../../src/lib/link-session-finish-waiter.js";
 import v1LinkSessionsRoute from "../../src/routes/v1-link-sessions.js";
 
 const VALID_API_KEY_TENANT_A = "sgk_live_abc123_abcdefghijklmnopqrstuvwxyz";
@@ -45,7 +49,14 @@ describe("POST /v1/link-sessions/:id/complete", () => {
       now: () => now,
       linkSessionRepository,
       accountRepository,
-      signalRuntimeClient: createRuntimeClient(finishLink)
+      signalRuntimeClient: createRuntimeClient(finishLink),
+      preloadWaiters: [
+        {
+          linkSessionId: session.id,
+          deviceLinkUri: session.deviceLinkUri,
+          deviceName: session.deviceName
+        }
+      ]
     });
 
     const response = await app.inject({
@@ -67,7 +78,7 @@ describe("POST /v1/link-sessions/:id/complete", () => {
     });
     expect(finishLink).toHaveBeenCalledWith({
       deviceLinkUri: "sgnl://linkdevice?uuid=1&pub_key=1",
-      deviceName: "Primary Gateway Device"
+      deviceName: "Gateway Device"
     });
 
     const updatedSession = await linkSessionRepository.findById(session.id);
@@ -166,7 +177,14 @@ describe("POST /v1/link-sessions/:id/complete", () => {
       now: () => now,
       linkSessionRepository,
       accountRepository,
-      signalRuntimeClient: createRuntimeClient(finishLink)
+      signalRuntimeClient: createRuntimeClient(finishLink),
+      preloadWaiters: [
+        {
+          linkSessionId: session.id,
+          deviceLinkUri: session.deviceLinkUri,
+          deviceName: session.deviceName
+        }
+      ]
     });
 
     const response = await app.inject({
@@ -190,7 +208,7 @@ describe("POST /v1/link-sessions/:id/complete", () => {
     });
     const updatedSession = await linkSessionRepository.findById(session.id);
     expect(updatedSession?.status).toBe("expired");
-    expect(finishLink).not.toHaveBeenCalled();
+    expect(finishLink).toHaveBeenCalledTimes(1);
   });
 
   it("returns 409 when session status is not pending", async () => {
@@ -232,7 +250,7 @@ describe("POST /v1/link-sessions/:id/complete", () => {
     expect(finishLink).not.toHaveBeenCalled();
   });
 
-  it("returns 502 when runtime finishLink fails", async () => {
+  it("returns 409 when finishLink times out but runtime health is still up", async () => {
     const now = new Date("2026-03-04T20:00:00.000Z");
     const linkSessionRepository = new InMemoryLinkSessionRepository();
     const accountRepository = new InMemoryAccountRepository();
@@ -244,13 +262,79 @@ describe("POST /v1/link-sessions/:id/complete", () => {
       expiresAt: new Date("2026-03-04T20:10:00.000Z")
     });
     const finishLink = vi.fn(async () => {
-      throw new Error("rpc timeout");
+      throw new SignalRuntimeRpcTimeoutError("finishLink", 5000, "signal-runtime finishLink timeout after 5000ms");
     });
     const app = await buildApp({
       now: () => now,
       linkSessionRepository,
       accountRepository,
-      signalRuntimeClient: createRuntimeClient(finishLink)
+      signalRuntimeClient: createRuntimeClient(finishLink),
+      preloadWaiters: [
+        {
+          linkSessionId: session.id,
+          deviceLinkUri: session.deviceLinkUri,
+          deviceName: session.deviceName
+        }
+      ]
+    });
+
+    const response = await app.inject({
+      method: "POST",
+      url: `/v1/link-sessions/${session.id}/complete`,
+      headers: {
+        authorization: `Bearer ${VALID_API_KEY_TENANT_A}`
+      },
+      payload: {
+        deviceName: "Gateway Device"
+      }
+    });
+
+    expect(response.statusCode).toBe(409);
+    expect(response.json()).toEqual({
+      error: {
+        code: "LINK_SESSION_AWAITING_SCAN",
+        message: "Link session is still awaiting QR scan or approval in Signal. Scan and approve the QR code, then retry before it expires.",
+        requestId: expect.any(String),
+        details: {
+          expiresAt: "2026-03-04T20:10:00.000Z"
+        }
+      }
+    });
+
+    const unchangedSession = await linkSessionRepository.findById(session.id);
+    expect(unchangedSession?.status).toBe("pending");
+  });
+
+  it("returns 502 when finishLink times out and runtime health check also fails", async () => {
+    const now = new Date("2026-03-04T20:00:00.000Z");
+    const linkSessionRepository = new InMemoryLinkSessionRepository();
+    const accountRepository = new InMemoryAccountRepository();
+    const session = await linkSessionRepository.create({
+      tenantId: "tenant-a",
+      status: "pending",
+      deviceName: "Gateway Device",
+      deviceLinkUri: "sgnl://linkdevice?uuid=timeout&pub_key=timeout",
+      expiresAt: new Date("2026-03-04T20:10:00.000Z")
+    });
+    const finishLink = vi.fn(async () => {
+      throw new SignalRuntimeRpcTimeoutError("finishLink", 5000, "signal-runtime finishLink timeout after 5000ms");
+    });
+    const app = await buildApp({
+      now: () => now,
+      linkSessionRepository,
+      accountRepository,
+      signalRuntimeClient: createRuntimeClient(finishLink, {
+        check: async () => {
+          throw new Error("runtime check failed");
+        }
+      }),
+      preloadWaiters: [
+        {
+          linkSessionId: session.id,
+          deviceLinkUri: session.deviceLinkUri,
+          deviceName: session.deviceName
+        }
+      ]
     });
 
     const response = await app.inject({
@@ -272,9 +356,6 @@ describe("POST /v1/link-sessions/:id/complete", () => {
         requestId: expect.any(String)
       }
     });
-
-    const unchangedSession = await linkSessionRepository.findById(session.id);
-    expect(unchangedSession?.status).toBe("pending");
   });
 
   it("returns existing account payload on repeated completion for completed session", async () => {
@@ -338,7 +419,14 @@ describe("POST /v1/link-sessions/:id/complete", () => {
       now: () => now,
       linkSessionRepository,
       accountRepository,
-      signalRuntimeClient: createRuntimeClient(finishLink)
+      signalRuntimeClient: createRuntimeClient(finishLink),
+      preloadWaiters: [
+        {
+          linkSessionId: session.id,
+          deviceLinkUri: session.deviceLinkUri,
+          deviceName: session.deviceName
+        }
+      ]
     });
 
     const response = await app.inject({
@@ -371,12 +459,23 @@ interface BuildAppOptions {
   linkSessionRepository: InMemoryLinkSessionRepository;
   accountRepository: InMemoryAccountRepository;
   signalRuntimeClient: SignalRuntimeClient;
+  preloadWaiters?: Array<{
+    linkSessionId: string;
+    deviceLinkUri: string;
+    deviceName: string;
+  }>;
 }
 
 async function buildApp(options: BuildAppOptions): Promise<ReturnType<typeof createApp>> {
   const authenticator = new ApiKeyAuthenticator({
     apiKeyRepository: createApiKeyRepository()
   });
+  const linkSessionFinishWaiter = new LinkSessionFinishWaiter({
+    runtimeClient: options.signalRuntimeClient
+  });
+  for (const waiter of options.preloadWaiters ?? []) {
+    linkSessionFinishWaiter.begin(waiter);
+  }
   const app = createApp({
     nodeEnv: "test",
     apiKeyAuthenticator: authenticator,
@@ -385,6 +484,7 @@ async function buildApp(options: BuildAppOptions): Promise<ReturnType<typeof cre
         linkSessionRepository: options.linkSessionRepository,
         accountRepository: options.accountRepository,
         signalRuntimeClient: options.signalRuntimeClient,
+        linkSessionFinishWaiter,
         linkSessionTtlSeconds: 600,
         ...(options.now === undefined ? {} : { now: options.now })
       });
@@ -396,7 +496,8 @@ async function buildApp(options: BuildAppOptions): Promise<ReturnType<typeof cre
 }
 
 function createRuntimeClient(
-  finishLink: ReturnType<typeof vi.fn<SignalRuntimeClient["finishLink"]>>
+  finishLink: ReturnType<typeof vi.fn<SignalRuntimeClient["finishLink"]>>,
+  overrides: Partial<SignalRuntimeClient> = {}
 ): SignalRuntimeClient {
   return {
     check: async () => ({ ok: true, latencyMs: 1 }),
@@ -404,7 +505,13 @@ function createRuntimeClient(
     finishLink,
     probeAccount: async () => {
       throw new Error("not implemented in complete-link tests");
-    }
+    },
+    sendText: async () => ({}),
+    consumeEvents: () => ({
+      close: () => {},
+      done: Promise.resolve()
+    }),
+    ...overrides
   };
 }
 

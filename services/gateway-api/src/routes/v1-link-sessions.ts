@@ -1,17 +1,24 @@
 import type { FastifyPluginAsync } from "fastify";
 
-import type { SignalRuntimeClient } from "../clients/signal-runtime-client.js";
+import {
+  SignalRuntimeRpcError,
+  SignalRuntimeRpcTimeoutError,
+  type SignalRuntimeClient
+} from "../clients/signal-runtime-client.js";
 import type { AccountRepository, LinkSessionRepository } from "../db/repositories/contracts.js";
 import { ApiError } from "../http/api-error.js";
+import type { LinkSessionFinishWaiter } from "../lib/link-session-finish-waiter.js";
 
 const DEFAULT_LINK_SESSION_TTL_SECONDS = 600;
 const MAX_DEVICE_NAME_LENGTH = 120;
+const COMPLETE_WAIT_POLL_MS = 1500;
 const E164_PATTERN = /^\+[1-9]\d{1,14}$/;
 
 interface V1LinkSessionsRouteOptions {
   linkSessionRepository: LinkSessionRepository;
   accountRepository: AccountRepository;
   signalRuntimeClient: SignalRuntimeClient;
+  linkSessionFinishWaiter: LinkSessionFinishWaiter;
   linkSessionTtlSeconds?: number;
   now?: () => Date;
 }
@@ -78,6 +85,11 @@ const v1LinkSessionsRoute: FastifyPluginAsync<V1LinkSessionsRouteOptions> = asyn
       deviceLinkUri: startLinkResult.deviceLinkUri,
       expiresAt
     });
+    options.linkSessionFinishWaiter.begin({
+      linkSessionId: session.id,
+      deviceLinkUri: session.deviceLinkUri,
+      deviceName: session.deviceName
+    });
 
     reply.code(201);
     return {
@@ -95,7 +107,7 @@ const v1LinkSessionsRoute: FastifyPluginAsync<V1LinkSessionsRouteOptions> = asyn
         throw new Error("auth context missing for /v1/link-sessions/:id/complete");
       }
 
-      const body = parseCompleteLinkSessionBody(request.body);
+      parseCompleteLinkSessionBody(request.body);
       const session = await options.linkSessionRepository.findById(request.params.id);
 
       if (session === null || session.tenantId !== request.authContext.tenantId) {
@@ -117,10 +129,11 @@ const v1LinkSessionsRoute: FastifyPluginAsync<V1LinkSessionsRouteOptions> = asyn
           };
         }
 
-        const finishResult = await finishLink({
+        const finishResult = await resolvePendingLink({
+          linkSessionFinishWaiter: options.linkSessionFinishWaiter,
           signalRuntimeClient: options.signalRuntimeClient,
-          deviceLinkUri: session.deviceLinkUri,
-          deviceName: body.deviceName
+          linkSessionId: session.id,
+          expiresAt: session.expiresAt
         });
         const account = await options.accountRepository.upsertLinkedAccount({
           tenantId: request.authContext.tenantId,
@@ -144,14 +157,16 @@ const v1LinkSessionsRoute: FastifyPluginAsync<V1LinkSessionsRouteOptions> = asyn
       }
 
       if (session.expiresAt.getTime() <= currentTime.getTime()) {
+        options.linkSessionFinishWaiter.clear(session.id);
         await options.linkSessionRepository.markExpired(session.id, currentTime);
         throw new ApiError("LINK_SESSION_EXPIRED", 409, "Link session has expired.");
       }
 
-      const finishResult = await finishLink({
+      const finishResult = await resolvePendingLink({
+        linkSessionFinishWaiter: options.linkSessionFinishWaiter,
         signalRuntimeClient: options.signalRuntimeClient,
-        deviceLinkUri: session.deviceLinkUri,
-        deviceName: body.deviceName
+        linkSessionId: session.id,
+        expiresAt: session.expiresAt
       });
 
       const account = await options.accountRepository.upsertLinkedAccount({
@@ -163,6 +178,7 @@ const v1LinkSessionsRoute: FastifyPluginAsync<V1LinkSessionsRouteOptions> = asyn
         touchedAt: currentTime
       });
       await options.linkSessionRepository.markCompleted(session.id, currentTime);
+      options.linkSessionFinishWaiter.clear(session.id);
 
       return {
         accountId: account.id,
@@ -244,16 +260,98 @@ function normalizeAccountHint(value: unknown): string | undefined {
 }
 
 async function finishLink(input: {
+  linkSessionFinishWaiter: LinkSessionFinishWaiter;
   signalRuntimeClient: SignalRuntimeClient;
-  deviceLinkUri: string;
-  deviceName: string;
+  linkSessionId: string;
+  expiresAt: Date;
 }): Promise<{ e164: string; externalAccountRef?: string }> {
+  const snapshot = await input.linkSessionFinishWaiter.awaitSnapshot(input.linkSessionId, COMPLETE_WAIT_POLL_MS);
+
+  if (snapshot.status === "resolved") {
+    return snapshot.result;
+  }
+
+  if (snapshot.status === "pending") {
+    throw new ApiError(
+      "LINK_SESSION_AWAITING_SCAN",
+      409,
+      "Link session is still awaiting QR scan or approval in Signal. Scan and approve the QR code, then retry before it expires.",
+      {
+        details: {
+          expiresAt: input.expiresAt.toISOString()
+        }
+      }
+    );
+  }
+
+  if (snapshot.status === "missing") {
+    throw new ApiError(
+      "LINK_SESSION_STATE_LOST",
+      409,
+      "Link session state was lost before completion. Create a new link session and scan the new QR code.",
+      {
+        details: {
+          expiresAt: input.expiresAt.toISOString()
+        }
+      }
+    );
+  }
+
+  const error = snapshot.error;
+
+  if (error instanceof SignalRuntimeRpcError && isUnknownDeviceLinkUriMessage(error.message)) {
+    throw new ApiError(
+      "LINK_SESSION_STATE_LOST",
+      409,
+      "Link session state was lost before completion. Create a new link session and scan the new QR code.",
+      {
+        cause: error,
+        details: {
+          expiresAt: input.expiresAt.toISOString()
+        }
+      }
+    );
+  }
+
   try {
-    return await input.signalRuntimeClient.finishLink({
-      deviceLinkUri: input.deviceLinkUri,
-      deviceName: input.deviceName
-    });
+    throw error;
   } catch (error) {
+    if (error instanceof SignalRuntimeRpcTimeoutError) {
+      try {
+        await input.signalRuntimeClient.check();
+        throw new ApiError(
+          "LINK_SESSION_AWAITING_SCAN",
+          409,
+          "Link session is still awaiting QR scan or approval in Signal. Scan and approve the QR code, then retry before it expires.",
+          {
+            cause: error,
+            details: {
+              expiresAt: input.expiresAt.toISOString()
+            }
+          }
+        );
+      } catch (availabilityError) {
+        if (availabilityError instanceof ApiError) {
+          throw availabilityError;
+        }
+
+        throw new ApiError("RUNTIME_UNAVAILABLE", 502, "Signal runtime unavailable.", { cause: availabilityError });
+      }
+    }
+
     throw new ApiError("RUNTIME_UNAVAILABLE", 502, "Signal runtime unavailable.", { cause: error });
   }
+}
+
+async function resolvePendingLink(input: {
+  linkSessionFinishWaiter: LinkSessionFinishWaiter;
+  signalRuntimeClient: SignalRuntimeClient;
+  linkSessionId: string;
+  expiresAt: Date;
+}): Promise<{ e164: string; externalAccountRef?: string }> {
+  return finishLink(input);
+}
+
+function isUnknownDeviceLinkUriMessage(message: string): boolean {
+  return message.toLowerCase().includes("unknown device link uri");
 }

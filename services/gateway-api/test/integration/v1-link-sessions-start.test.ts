@@ -12,6 +12,7 @@ import type {
 import type { ApiKey, LinkSession } from "../../src/db/schema.js";
 import { ApiKeyAuthenticator } from "../../src/http/auth/api-key-authenticator.js";
 import { hashApiKey } from "../../src/lib/api-key.js";
+import { LinkSessionFinishWaiter } from "../../src/lib/link-session-finish-waiter.js";
 import v1LinkSessionsRoute from "../../src/routes/v1-link-sessions.js";
 
 const VALID_API_KEY_TENANT_A = "sgk_live_abc123_abcdefghijklmnopqrstuvwxyz";
@@ -197,10 +198,14 @@ async function buildApp(options: BuildAppOptions): Promise<ReturnType<typeof cre
     nodeEnv: "test",
     apiKeyAuthenticator: authenticator,
     registerV1Routes: async (v1) => {
+      const linkSessionFinishWaiter = new LinkSessionFinishWaiter({
+        runtimeClient: options.signalRuntimeClient
+      });
       await v1.register(v1LinkSessionsRoute, {
         linkSessionRepository: options.linkSessionRepository,
         accountRepository: createNoopAccountRepository(),
         signalRuntimeClient: options.signalRuntimeClient,
+        linkSessionFinishWaiter,
         linkSessionTtlSeconds: 600,
         ...(options.now === undefined ? {} : { now: options.now })
       });
@@ -217,12 +222,15 @@ function createRuntimeClient(
   return {
     check: async () => ({ ok: true, latencyMs: 1 }),
     startLink,
-    finishLink: async () => {
-      throw new Error("not implemented in start-link tests");
-    },
+    finishLink: async () => new Promise<never>(() => {}),
     probeAccount: async () => {
       throw new Error("not implemented in start-link tests");
-    }
+    },
+    sendText: async () => ({}),
+    consumeEvents: () => ({
+      close: () => {},
+      done: Promise.resolve()
+    })
   };
 }
 

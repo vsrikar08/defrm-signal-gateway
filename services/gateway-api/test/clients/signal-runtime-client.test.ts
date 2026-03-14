@@ -256,6 +256,37 @@ describe("HttpSignalRuntimeClient", () => {
     );
   });
 
+  it("throws a timeout-specific error when finishLink aborts", async () => {
+    const fetchFn = vi.fn(async (_input: unknown, init?: Parameters<typeof fetch>[1]) => {
+      const signal = init?.signal;
+      return await new Promise<Response>((_resolve, reject) => {
+        signal?.addEventListener("abort", () => {
+          reject(new DOMException("The operation was aborted.", "AbortError"));
+        });
+      });
+    });
+    const client = new HttpSignalRuntimeClient(
+      {
+        baseUrl: "http://signal-runtime.railway.internal:8080",
+        timeoutMs: 5
+      },
+      { fetchFn }
+    );
+
+    await expect(
+      client.finishLink({
+        deviceLinkUri: "sgnl://linkdevice?uuid=X&pub_key=X",
+        deviceName: "Gateway Device"
+      })
+    ).rejects.toEqual(
+      expect.objectContaining({
+        name: "SignalRuntimeRpcTimeoutError",
+        method: "finishLink",
+        timeoutMs: 5
+      })
+    );
+  });
+
   it("calls listDevices for account health probes and returns connected on success", async () => {
     const fetchFn = vi.fn(async () =>
       new Response(
@@ -377,4 +408,288 @@ describe("HttpSignalRuntimeClient", () => {
       SignalRuntimeAccountProbeUnavailableError
     );
   });
+
+  it("maps direct-recipient sendText requests onto the runtime send RPC", async () => {
+    const fetchFn = vi.fn(async () =>
+      new Response(
+        JSON.stringify({
+          jsonrpc: "2.0",
+          id: "abc",
+          result: {
+            timestamp: 1700000000000,
+            messageId: "msg-123"
+          }
+        }),
+        { status: 200, headers: { "content-type": "application/json" } }
+      )
+    );
+    const client = new HttpSignalRuntimeClient(
+      {
+        baseUrl: "http://signal-runtime.railway.internal:8080",
+        timeoutMs: 5000
+      },
+      { fetchFn }
+    );
+
+    const result = await client.sendText({
+      accountE164: "+14155550000",
+      text: "hello",
+      recipient: {
+        type: "e164",
+        e164: "+14155552671"
+      }
+    });
+
+    expect(result).toEqual({
+      runtimeTimestampMs: 1700000000000,
+      runtimeReceipt: "msg-123"
+    });
+
+    const firstCall = fetchFn.mock.calls[0] as unknown[] | undefined;
+    if (firstCall === undefined || firstCall.length < 2) {
+      throw new Error("expected sendText rpc call arguments");
+    }
+
+    const requestInit = firstCall[1] as { body?: unknown };
+    if (typeof requestInit.body !== "string") {
+      throw new Error("expected rpc request body to be a string");
+    }
+
+    const body = JSON.parse(requestInit.body) as Record<string, unknown>;
+    expect(body.method).toBe("send");
+    expect(body.params).toEqual({
+      account: "+14155550000",
+      message: "hello",
+      recipient: ["+14155552671"]
+    });
+  });
+
+  it("maps group sendText requests onto the runtime send RPC", async () => {
+    const fetchFn = vi.fn(async () =>
+      new Response(
+        JSON.stringify({
+          jsonrpc: "2.0",
+          id: "abc",
+          result: {}
+        }),
+        { status: 200, headers: { "content-type": "application/json" } }
+      )
+    );
+    const client = new HttpSignalRuntimeClient(
+      {
+        baseUrl: "http://signal-runtime.railway.internal:8080",
+        timeoutMs: 5000
+      },
+      { fetchFn }
+    );
+
+    const result = await client.sendText({
+      accountE164: "+14155550000",
+      text: "hello group",
+      recipient: {
+        type: "group",
+        groupId: "group-123"
+      }
+    });
+
+    expect(result).toEqual({});
+
+    const firstCall = fetchFn.mock.calls[0] as unknown[] | undefined;
+    if (firstCall === undefined || firstCall.length < 2) {
+      throw new Error("expected sendText rpc call arguments");
+    }
+
+    const requestInit = firstCall[1] as { body?: unknown };
+    if (typeof requestInit.body !== "string") {
+      throw new Error("expected rpc request body to be a string");
+    }
+
+    const body = JSON.parse(requestInit.body) as Record<string, unknown>;
+    expect(body.params).toEqual({
+      account: "+14155550000",
+      message: "hello group",
+      groupId: "group-123"
+    });
+  });
+
+  it("surfaces typed runtime errors when sendText fails", async () => {
+    const fetchFn = vi.fn(async () => new Response(null, { status: 503 }));
+    const client = new HttpSignalRuntimeClient(
+      {
+        baseUrl: "http://signal-runtime.railway.internal:8080",
+        timeoutMs: 5000
+      },
+      { fetchFn }
+    );
+
+    await expect(
+      client.sendText({
+        accountE164: "+14155550000",
+        text: "hello",
+        recipient: {
+          type: "e164",
+          e164: "+14155552671"
+        }
+      })
+    ).rejects.toEqual(
+      expect.objectContaining({
+        name: "SignalRuntimeRpcError",
+        method: "send"
+      })
+    );
+  });
+
+  it("consumes runtime_event SSE frames and ignores heartbeat comments", async () => {
+    const fetchFn = vi.fn(async () =>
+      new Response(
+        createSseBody([
+          ": keepalive\n\n",
+          'event: runtime_event\ndata: {"receivedAt":"2026-03-10T20:00:00.000Z","notification":{"method":"receive","params":{"envelope":{"source":"+14155552671"}}}}\n\n'
+        ]),
+        {
+          status: 200,
+          headers: {
+            "content-type": "text/event-stream"
+          }
+        }
+      )
+    );
+    const client = new HttpSignalRuntimeClient(
+      {
+        baseUrl: "http://signal-runtime.railway.internal:8080",
+        timeoutMs: 5000
+      },
+      { fetchFn }
+    );
+
+    let handle: ReturnType<HttpSignalRuntimeClient["consumeEvents"]> | undefined;
+    const received = new Promise<Record<string, unknown>>((resolve) => {
+      handle = client.consumeEvents({
+        onEvent: async (event) => {
+          resolve(event.notification);
+          handle?.close();
+        }
+      });
+    });
+
+    await expect(received).resolves.toEqual({
+      method: "receive",
+      params: {
+        envelope: {
+          source: "+14155552671"
+        }
+      }
+    });
+    await handle?.done;
+  });
+
+  it("drops malformed JSON SSE payloads and continues consuming later frames", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const fetchFn = vi.fn(async () =>
+      new Response(
+        createSseBody([
+          "event: runtime_event\ndata: {not-valid-json}\n\n",
+          'event: runtime_event\ndata: {"receivedAt":"2026-03-10T20:00:01.000Z","notification":{"method":"receive","params":{"envelope":{"source":"+14155550001"}}}}\n\n'
+        ]),
+        {
+          status: 200,
+          headers: {
+            "content-type": "text/event-stream"
+          }
+        }
+      )
+    );
+    const client = new HttpSignalRuntimeClient(
+      {
+        baseUrl: "http://signal-runtime.railway.internal:8080",
+        timeoutMs: 5000
+      },
+      { fetchFn }
+    );
+
+    let handle: ReturnType<HttpSignalRuntimeClient["consumeEvents"]> | undefined;
+    const received = new Promise<string>((resolve) => {
+      handle = client.consumeEvents({
+        onEvent: async (event) => {
+          const notification = event.notification.params as { envelope?: { source?: string } };
+          resolve(notification.envelope?.source ?? "");
+          handle?.close();
+        }
+      });
+    });
+
+    await expect(received).resolves.toBe("+14155550001");
+    await handle?.done;
+    expect(warn).toHaveBeenCalledOnce();
+  });
+
+  it("reconnects after stream termination and resumes consuming events", async () => {
+    const fetchFn = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(
+        new Response(createSseBody([]), {
+          status: 200,
+          headers: { "content-type": "text/event-stream" }
+        })
+      )
+      .mockResolvedValueOnce(
+        new Response(
+          createSseBody([
+            'event: runtime_event\ndata: {"receivedAt":"2026-03-10T20:00:02.000Z","notification":{"method":"receive","params":{"envelope":{"source":"+14155550002"}}}}\n\n'
+          ]),
+          {
+            status: 200,
+            headers: { "content-type": "text/event-stream" }
+          }
+        )
+      );
+    const onReconnectAttempt = vi.fn(async () => {});
+    const client = new HttpSignalRuntimeClient(
+      {
+        baseUrl: "http://signal-runtime.railway.internal:8080",
+        timeoutMs: 5000
+      },
+      {
+        fetchFn,
+        random: () => 0.5
+      }
+    );
+
+    let handle: ReturnType<HttpSignalRuntimeClient["consumeEvents"]> | undefined;
+    const received = new Promise<string>((resolve) => {
+      handle = client.consumeEvents({
+        onReconnectAttempt,
+        onEvent: async (event) => {
+          const notification = event.notification.params as { envelope?: { source?: string } };
+          resolve(notification.envelope?.source ?? "");
+          handle?.close();
+        }
+      });
+    });
+
+    await expect(received).resolves.toBe("+14155550002");
+    await handle?.done;
+    expect(fetchFn).toHaveBeenCalledTimes(2);
+    expect(onReconnectAttempt).toHaveBeenCalledTimes(1);
+    expect(onReconnectAttempt).toHaveBeenCalledWith(
+      expect.objectContaining({
+        attempt: 1,
+        delayMs: 500
+      })
+    );
+  });
 });
+
+function createSseBody(chunks: readonly string[]): ReadableStream<Uint8Array> {
+  const encoder = new TextEncoder();
+
+  return new ReadableStream<Uint8Array>({
+    start(controller) {
+      for (const chunk of chunks) {
+        controller.enqueue(encoder.encode(chunk));
+      }
+
+      controller.close();
+    }
+  });
+}

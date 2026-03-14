@@ -13,10 +13,13 @@
     "test": "vitest run",
     "typecheck": "tsc --noEmit",
     "lint": "eslint .",
+    "api-key:hash": "tsx src/scripts/hash-api-key.ts",
     "db:generate": "drizzle-kit generate --config=drizzle.config.ts",
     "db:migrate": "drizzle-kit migrate --config=drizzle.config.ts",
     "db:rollback:phase1": "tsx src/scripts/rollback-phase1.ts",
-    "db:seed:phase1": "tsx src/scripts/seed-phase1.ts"
+    "db:rollback:phase2": "tsx src/scripts/rollback-phase2.ts",
+    "db:seed:phase1": "tsx src/scripts/seed-phase1.ts",
+    "db:smoke:phase2": "tsx src/scripts/smoke-phase2.ts"
   },
   "dependencies": {
     "drizzle-orm": "^0.45.1",
