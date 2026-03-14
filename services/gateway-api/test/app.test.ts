@@ -101,6 +101,65 @@ describe("gateway-api routes", () => {
     ]);
   });
 
+  it("GET /status includes a degraded ingest-stream check without failing readiness", async () => {
+    const app = await buildApp([
+      {
+        name: "process",
+        critical: true,
+        run: async () => ({
+          status: "up"
+        })
+      },
+      {
+        name: "signal-runtime",
+        critical: true,
+        run: async () => ({
+          status: "up"
+        })
+      },
+      {
+        name: "ingest-stream",
+        critical: false,
+        run: async () => ({
+          status: "degraded",
+          message: "stream reconnect scheduled"
+        })
+      }
+    ]);
+
+    const response = await app.inject({ method: "GET", url: "/status" });
+    const payload = response.json() as {
+      readiness: {
+        status: string;
+        checks: Array<Record<string, unknown>>;
+      };
+    };
+
+    expect(response.statusCode).toBe(200);
+    expect(payload.readiness.status).toBe("degraded");
+    expect(payload.readiness.checks).toEqual([
+      {
+        name: "process",
+        status: "up",
+        critical: true,
+        latencyMs: expect.any(Number)
+      },
+      {
+        name: "signal-runtime",
+        status: "up",
+        critical: true,
+        latencyMs: expect.any(Number)
+      },
+      {
+        name: "ingest-stream",
+        status: "degraded",
+        critical: false,
+        latencyMs: expect.any(Number),
+        message: "stream reconnect scheduled"
+      }
+    ]);
+  });
+
   it("GET /status returns unready readiness with HTTP 503 for critical down checks", async () => {
     const app = await buildApp([
       {

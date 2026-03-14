@@ -8,6 +8,7 @@ import type { Account, ApiKey, IncomingEvent } from "../../src/db/schema.js";
 import { ApiKeyAuthenticator } from "../../src/http/auth/api-key-authenticator.js";
 import { hashApiKey } from "../../src/lib/api-key.js";
 import { IncomingEventsService } from "../../src/lib/incoming-events-service.js";
+import { InMemoryMetricsRegistry } from "../../src/lib/metrics.js";
 import v1EventsRoute from "../../src/routes/v1-events.js";
 
 const VALID_API_KEY_TENANT_A = "sgk_live_abc123_abcdefghijklmnopqrstuvwxyz";
@@ -401,11 +402,72 @@ describe("GET /v1/events/incoming", () => {
       }
     });
   });
+
+  it("records fetch metrics and emits a structured fetch log", async () => {
+    const accountRepository = new InMemoryAccountRepository();
+    const incomingEventRepository = new InMemoryIncomingEventRepository();
+    const account = await accountRepository.create({
+      tenantId: "tenant-a",
+      e164: "+14155550007",
+      healthState: "connected"
+    });
+
+    await incomingEventRepository.create({
+      eventId: "evt-log",
+      tenantId: "tenant-a",
+      accountId: account.id,
+      eventType: "message_received",
+      receivedAt: new Date("2026-03-11T10:00:00.000Z"),
+      payloadJson: { sample: true }
+    });
+
+    const metricsRegistry = new InMemoryMetricsRegistry();
+    const loggerStream = new MemoryLogStream();
+    const app = await buildApp({
+      accountRepository,
+      incomingEventRepository,
+      metricsRegistry,
+      loggerStream
+    });
+    apps.push(app);
+
+    const response = await app.inject({
+      method: "GET",
+      url: `/v1/events/incoming?accountId=${account.id}&limit=1`,
+      headers: {
+        authorization: `Bearer ${VALID_API_KEY_TENANT_A}`
+      }
+    });
+
+    expect(response.statusCode).toBe(200);
+    expect(metricsRegistry.snapshot()).toEqual({
+      "send.accepted": 0,
+      "send.runtime_failed": 0,
+      "ingest.events_received": 0,
+      "ingest.events_deduped": 0,
+      "events.fetch.calls": 1,
+      "events.fetch.rows": 1
+    });
+    expect(parseJsonLogs(loggerStream.entries)).toContainEqual(
+      expect.objectContaining({
+        event: "events.fetch.completed",
+        tenantId: "tenant-a",
+        accountId: account.id,
+        cursor: "0",
+        limit: 1,
+        rowCount: 1,
+        hasMore: false,
+        nextCursor: "1"
+      })
+    );
+  });
 });
 
 interface BuildAppOptions {
   accountRepository: InMemoryAccountRepository;
   incomingEventRepository: InMemoryIncomingEventRepository;
+  metricsRegistry?: InMemoryMetricsRegistry;
+  loggerStream?: { write(message: string): void };
 }
 
 async function buildApp(options: BuildAppOptions): Promise<ReturnType<typeof createApp>> {
@@ -418,16 +480,33 @@ async function buildApp(options: BuildAppOptions): Promise<ReturnType<typeof cre
   });
   const app = createApp({
     nodeEnv: "test",
+    ...(options.loggerStream === undefined ? {} : { loggerStream: options.loggerStream }),
     apiKeyAuthenticator: authenticator,
     registerV1Routes: async (v1) => {
       await v1.register(v1EventsRoute, {
-        incomingEventsService
+        incomingEventsService,
+        ...(options.metricsRegistry === undefined ? {} : { metricsRegistry: options.metricsRegistry })
       });
     }
   });
 
   await app.ready();
   return app;
+}
+
+class MemoryLogStream {
+  readonly entries: string[] = [];
+
+  write(message: string): void {
+    this.entries.push(message);
+  }
+}
+
+function parseJsonLogs(entries: readonly string[]): Record<string, unknown>[] {
+  return entries
+    .flatMap((entry) => entry.trim().split("\n"))
+    .filter((entry) => entry.length > 0)
+    .map((entry) => JSON.parse(entry) as Record<string, unknown>);
 }
 
 function createApiKeyRepository(): ApiKeyRepository {

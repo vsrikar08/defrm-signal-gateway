@@ -229,7 +229,7 @@ As of March 2026:
 - Railway default builder is Railpack.
 - Dockerfile remains supported and auto-selected when present.
 - Nixpacks is marked deprecated for new work.
-- signal-cli upstream latest release is `v0.14.0` (published March 1, 2026); GHCR semver tags can lag release tags, so runtime image tags/digests should be reviewed during upgrade windows.
+- signal-cli upstream latest release is `v0.14.1` (published March 8, 2026); GHCR semver tags can lag release tags, so runtime image tags/digests should be reviewed during upgrade windows.
 
 References:
 - https://docs.railway.com/reference/config-as-code

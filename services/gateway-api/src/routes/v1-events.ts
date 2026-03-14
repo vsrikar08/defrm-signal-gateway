@@ -1,6 +1,7 @@
 import type { FastifyPluginAsync } from "fastify";
 
 import { ApiError } from "../http/api-error.js";
+import type { InMemoryMetricsRegistry } from "../lib/metrics.js";
 import {
   IncomingEventsAccountNotFoundError,
   type IncomingEventsService
@@ -13,6 +14,7 @@ const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3
 
 interface V1EventsRouteOptions {
   incomingEventsService: IncomingEventsService;
+  metricsRegistry?: InMemoryMetricsRegistry;
 }
 
 interface IncomingEventsResponse {
@@ -43,12 +45,27 @@ const v1EventsRoute: FastifyPluginAsync<V1EventsRouteOptions> = async (app, opti
     const query = parseIncomingEventsQuery(request.query);
 
     try {
+      options.metricsRegistry?.increment("events.fetch.calls");
       const result = await options.incomingEventsService.listIncomingEvents({
         tenantId: request.authContext.tenantId,
         limit: query.limit,
         ...(query.cursor === undefined ? {} : { cursor: query.cursor }),
         ...(query.accountId === undefined ? {} : { accountId: query.accountId })
       });
+      options.metricsRegistry?.increment("events.fetch.rows", result.events.length);
+      request.log.info(
+        {
+          event: "events.fetch.completed",
+          tenantId: request.authContext.tenantId,
+          ...(query.accountId === undefined ? {} : { accountId: query.accountId }),
+          cursor: (query.cursor ?? 0n).toString(),
+          limit: query.limit,
+          rowCount: result.events.length,
+          hasMore: result.hasMore,
+          nextCursor: result.nextCursor.toString()
+        },
+        "Incoming events page fetched."
+      );
 
       return {
         events: result.events.map((event) => ({

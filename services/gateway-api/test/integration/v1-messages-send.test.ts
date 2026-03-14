@@ -13,6 +13,7 @@ import type { Account, ApiKey, OutboundMessage } from "../../src/db/schema.js";
 import { ApiKeyAuthenticator } from "../../src/http/auth/api-key-authenticator.js";
 import { OutboundMessageService } from "../../src/lib/outbound-message-service.js";
 import { hashApiKey } from "../../src/lib/api-key.js";
+import { InMemoryMetricsRegistry } from "../../src/lib/metrics.js";
 import v1MessagesRoute from "../../src/routes/v1-messages.js";
 
 const VALID_API_KEY_TENANT_A = "sgk_live_abc123_abcdefghijklmnopqrstuvwxyz";
@@ -439,12 +440,115 @@ describe("POST /v1/messages/send", () => {
     });
     expect(outboundMessageRepository.list()).toEqual([]);
   });
+
+  it("records send metrics and emits structured send logs", async () => {
+    const accountRepository = new InMemoryAccountRepository();
+    const outboundMessageRepository = new InMemoryOutboundMessageRepository();
+    const account = await accountRepository.create({
+      tenantId: "tenant-a",
+      e164: "+14155550009",
+      healthState: "connected"
+    });
+    const metricsRegistry = new InMemoryMetricsRegistry();
+    const loggerStream = new MemoryLogStream();
+    const sendText = vi
+      .fn<SignalRuntimeClient["sendText"]>()
+      .mockResolvedValueOnce({ runtimeReceipt: "runtime-ok" })
+      .mockRejectedValueOnce(new Error("connect ECONNREFUSED"));
+    const app = await buildApp({
+      accountRepository,
+      outboundMessageRepository,
+      signalRuntimeClient: createRuntimeClient(sendText),
+      metricsRegistry,
+      loggerStream
+    });
+    apps.push(app);
+
+    const payload = {
+      accountId: account.id,
+      clientMessageId: "client-msg-log",
+      text: "hello",
+      recipient: {
+        type: "e164" as const,
+        e164: "+14155552671"
+      }
+    };
+
+    const accepted = await app.inject({
+      method: "POST",
+      url: "/v1/messages/send",
+      headers: {
+        authorization: `Bearer ${VALID_API_KEY_TENANT_A}`
+      },
+      payload
+    });
+    const replayed = await app.inject({
+      method: "POST",
+      url: "/v1/messages/send",
+      headers: {
+        authorization: `Bearer ${VALID_API_KEY_TENANT_A}`
+      },
+      payload
+    });
+    const failed = await app.inject({
+      method: "POST",
+      url: "/v1/messages/send",
+      headers: {
+        authorization: `Bearer ${VALID_API_KEY_TENANT_A}`
+      },
+      payload: {
+        ...payload,
+        clientMessageId: "client-msg-failure"
+      }
+    });
+
+    expect(accepted.statusCode).toBe(202);
+    expect(replayed.statusCode).toBe(202);
+    expect(failed.statusCode).toBe(502);
+    expect(metricsRegistry.snapshot()).toEqual({
+      "send.accepted": 1,
+      "send.runtime_failed": 1,
+      "ingest.events_received": 0,
+      "ingest.events_deduped": 0,
+      "events.fetch.calls": 0,
+      "events.fetch.rows": 0
+    });
+    const logs = parseJsonLogs(loggerStream.entries);
+    expect(logs).toContainEqual(
+      expect.objectContaining({
+        event: "send.accepted",
+        tenantId: "tenant-a",
+        accountId: account.id,
+        clientMessageId: "client-msg-log",
+        recipientType: "e164"
+      })
+    );
+    expect(logs).toContainEqual(
+      expect.objectContaining({
+        event: "send.idempotent_replay",
+        tenantId: "tenant-a",
+        accountId: account.id,
+        clientMessageId: "client-msg-log"
+      })
+    );
+    expect(logs).toContainEqual(
+      expect.objectContaining({
+        event: "send.runtime_failed",
+        tenantId: "tenant-a",
+        accountId: account.id,
+        clientMessageId: "client-msg-failure",
+        recipientType: "e164"
+      })
+    );
+  });
 });
 
 interface BuildAppOptions {
   accountRepository: InMemoryAccountRepository;
   outboundMessageRepository: InMemoryOutboundMessageRepository;
   signalRuntimeClient: SignalRuntimeClient;
+  metricsRegistry?: InMemoryMetricsRegistry;
+  loggerStream?: { write(message: string): void };
 }
 
 async function buildApp(options: BuildAppOptions): Promise<ReturnType<typeof createApp>> {
@@ -455,10 +559,12 @@ async function buildApp(options: BuildAppOptions): Promise<ReturnType<typeof cre
     accountRepository: options.accountRepository,
     outboundMessageRepository: options.outboundMessageRepository,
     signalRuntimeClient: options.signalRuntimeClient,
-    lockRunner: new InMemoryOutboundMessageLockRunner(options.outboundMessageRepository)
+    lockRunner: new InMemoryOutboundMessageLockRunner(options.outboundMessageRepository),
+    ...(options.metricsRegistry === undefined ? {} : { metricsRegistry: options.metricsRegistry })
   });
   const app = createApp({
     nodeEnv: "test",
+    ...(options.loggerStream === undefined ? {} : { loggerStream: options.loggerStream }),
     apiKeyAuthenticator: authenticator,
     registerV1Routes: async (v1) => {
       await v1.register(v1MessagesRoute, {
@@ -467,8 +573,24 @@ async function buildApp(options: BuildAppOptions): Promise<ReturnType<typeof cre
     }
   });
 
+  outboundMessageService.setLogger(app.log);
   await app.ready();
   return app;
+}
+
+class MemoryLogStream {
+  readonly entries: string[] = [];
+
+  write(message: string): void {
+    this.entries.push(message);
+  }
+}
+
+function parseJsonLogs(entries: readonly string[]): Record<string, unknown>[] {
+  return entries
+    .flatMap((entry) => entry.trim().split("\n"))
+    .filter((entry) => entry.length > 0)
+    .map((entry) => JSON.parse(entry) as Record<string, unknown>);
 }
 
 function createRuntimeClient(

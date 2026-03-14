@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 
+import type { FastifyBaseLogger } from "fastify";
 import { describe, expect, it, vi } from "vitest";
 
 import type { SignalRuntimeClient } from "../../src/clients/signal-runtime-client.js";
@@ -12,6 +13,7 @@ import {
   OutboundMessageIdempotencyConflictError,
   OutboundMessageService
 } from "../../src/lib/outbound-message-service.js";
+import { InMemoryMetricsRegistry } from "../../src/lib/metrics.js";
 
 describe("OutboundMessageService", () => {
   it("serializes concurrent sends for the same account", async () => {
@@ -142,6 +144,102 @@ describe("OutboundMessageService", () => {
     );
     expect(sendText).toHaveBeenCalledTimes(1);
   });
+
+  it("records send metrics and structured logs for accepted, replayed, and failed sends", async () => {
+    const accountRepository = new InMemoryAccountRepository();
+    const outboundMessageRepository = new InMemoryOutboundMessageRepository();
+    const account = await accountRepository.create({
+      tenantId: "tenant-a",
+      e164: "+14155550013",
+      healthState: "connected"
+    });
+    const metricsRegistry = new InMemoryMetricsRegistry();
+    const logger = createLogger();
+    const sendText = vi
+      .fn<SignalRuntimeClient["sendText"]>()
+      .mockResolvedValueOnce({ runtimeReceipt: "runtime-1" })
+      .mockRejectedValueOnce(new Error("runtime unavailable"));
+
+    const service = new OutboundMessageService({
+      accountRepository,
+      outboundMessageRepository,
+      signalRuntimeClient: createRuntimeClient(sendText),
+      lockRunner: new InMemoryOutboundMessageLockRunner(outboundMessageRepository),
+      logger,
+      metricsRegistry
+    });
+
+    await service.sendText({
+      tenantId: "tenant-a",
+      accountId: account.id,
+      clientMessageId: "client-msg-accepted",
+      text: "accepted",
+      recipient: {
+        type: "e164",
+        e164: "+14155552671"
+      }
+    });
+
+    await service.sendText({
+      tenantId: "tenant-a",
+      accountId: account.id,
+      clientMessageId: "client-msg-accepted",
+      text: "accepted",
+      recipient: {
+        type: "e164",
+        e164: "+14155552671"
+      }
+    });
+
+    await expect(
+      service.sendText({
+        tenantId: "tenant-a",
+        accountId: account.id,
+        clientMessageId: "client-msg-failed",
+        text: "failed",
+        recipient: {
+          type: "e164",
+          e164: "+14155552672"
+        }
+      })
+    ).rejects.toThrow("Signal runtime unavailable.");
+
+    expect(metricsRegistry.snapshot()).toEqual({
+      "send.accepted": 1,
+      "send.runtime_failed": 1,
+      "ingest.events_received": 0,
+      "ingest.events_deduped": 0,
+      "events.fetch.calls": 0,
+      "events.fetch.rows": 0
+    });
+    expect(logger.info).toHaveBeenCalledWith(
+      expect.objectContaining({
+        event: "send.accepted",
+        tenantId: "tenant-a",
+        accountId: account.id,
+        clientMessageId: "client-msg-accepted"
+      }),
+      "Outbound send accepted."
+    );
+    expect(logger.info).toHaveBeenCalledWith(
+      expect.objectContaining({
+        event: "send.idempotent_replay",
+        tenantId: "tenant-a",
+        accountId: account.id,
+        clientMessageId: "client-msg-accepted"
+      }),
+      "Outbound send returned an existing accepted message."
+    );
+    expect(logger.error).toHaveBeenCalledWith(
+      expect.objectContaining({
+        event: "send.runtime_failed",
+        tenantId: "tenant-a",
+        accountId: account.id,
+        clientMessageId: "client-msg-failed"
+      }),
+      "Outbound send failed because the signal runtime was unavailable."
+    );
+  });
 });
 
 function createRuntimeClient(
@@ -158,6 +256,19 @@ function createRuntimeClient(
       done: Promise.resolve()
     })
   };
+}
+
+function createLogger() {
+  return {
+    info: vi.fn(),
+    warn: vi.fn(),
+    error: vi.fn(),
+    fatal: vi.fn(),
+    debug: vi.fn(),
+    trace: vi.fn(),
+    silent: vi.fn(),
+    child: vi.fn()
+  } as unknown as FastifyBaseLogger;
 }
 
 async function waitFor(predicate: () => boolean): Promise<void> {
