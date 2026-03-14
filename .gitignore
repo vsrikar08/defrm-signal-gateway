@@ -1,2 +1,6 @@
 /signal_cli-codebase/
 /libsignal-codebase/
+node_modules/
+dist/
+coverage/
+.DS_Store
