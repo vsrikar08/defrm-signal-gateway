@@ -21,6 +21,11 @@ export class DrizzleApiKeyRepository implements ApiKeyRepository {
     return rows[0]!;
   }
 
+  async findByPrefix(keyPrefix: string): Promise<ApiKey | null> {
+    const rows = await this.db.select().from(apiKeys).where(eq(apiKeys.keyPrefix, keyPrefix)).limit(1);
+    return rows[0] ?? null;
+  }
+
   async findByTenantAndPrefix(tenantId: string, keyPrefix: string): Promise<ApiKey | null> {
     const rows = await this.db
       .select()
@@ -29,5 +34,15 @@ export class DrizzleApiKeyRepository implements ApiKeyRepository {
       .limit(1);
 
     return rows[0] ?? null;
+  }
+
+  async touchLastUsedAt(apiKeyId: string, usedAt: Date): Promise<void> {
+    await this.db
+      .update(apiKeys)
+      .set({
+        lastUsedAt: usedAt,
+        updatedAt: usedAt
+      })
+      .where(eq(apiKeys.id, apiKeyId));
   }
 }

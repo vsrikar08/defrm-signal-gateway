@@ -1,0 +1,1 @@
+ALTER TABLE "api_keys" ADD CONSTRAINT "api_keys_key_prefix_unique" UNIQUE("key_prefix");

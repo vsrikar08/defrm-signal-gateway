@@ -22,7 +22,9 @@ export interface CreateApiKeyInput {
 
 export interface ApiKeyRepository {
   create(input: CreateApiKeyInput): Promise<ApiKey>;
+  findByPrefix(keyPrefix: string): Promise<ApiKey | null>;
   findByTenantAndPrefix(tenantId: string, keyPrefix: string): Promise<ApiKey | null>;
+  touchLastUsedAt(apiKeyId: string, usedAt: Date): Promise<void>;
 }
 
 export interface CreateLinkSessionInput {
