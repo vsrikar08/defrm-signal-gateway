@@ -69,4 +69,10 @@ export interface AccountRepository {
   findByTenantAndE164(tenantId: string, e164: string): Promise<Account | null>;
   findByTenantAndLinkSessionId(tenantId: string, linkSessionId: string): Promise<Account | null>;
   listByTenant(tenantId: string): Promise<Account[]>;
+  updateHealthSnapshot(input: {
+    accountId: string;
+    healthState: AccountHealthState;
+    checkedAt: Date;
+    errorMessage?: string | null;
+  }): Promise<Account | null>;
 }

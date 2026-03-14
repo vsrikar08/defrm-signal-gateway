@@ -219,6 +219,9 @@ function createRuntimeClient(
     startLink,
     finishLink: async () => {
       throw new Error("not implemented in start-link tests");
+    },
+    probeAccount: async () => {
+      throw new Error("not implemented in start-link tests");
     }
   };
 }
@@ -280,7 +283,8 @@ function createNoopAccountRepository(): AccountRepository {
     },
     findByTenantAndE164: async () => null,
     findByTenantAndLinkSessionId: async () => null,
-    listByTenant: async () => []
+    listByTenant: async () => [],
+    updateHealthSnapshot: async () => null
   };
 }
 
