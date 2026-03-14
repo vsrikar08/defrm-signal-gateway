@@ -58,33 +58,167 @@ Notes:
 - This is a local reset helper, not a general down-migration framework.
 - It assumes the Phase 2.1 migration is the latest applied migration in `drizzle.__drizzle_migrations`.
 
-Phase 2.1 DB smoke:
+Phase 2 DB-invariant smoke:
 
 ```bash
 cd services/gateway-api
 DATABASE_URL=postgresql://postgres:password@localhost:5432/signal_gateway pnpm db:smoke:phase2
 ```
 
-The smoke script verifies:
+This helper verifies DB invariants only:
 - duplicate `(tenant_id, client_message_id)` is rejected
 - `incoming_events.cursor_seq` is strictly increasing
 - cursor reads remain tenant-scoped, ascending, and account-filterable
 
-## Phase 2.2 transport status
+## Phase 2 messaging core
 
-Phase 2.2 adds internal transport primitives only:
-- `HttpSignalRuntimeClient.sendText(...)`
-- `HttpSignalRuntimeClient.consumeEvents(...)`
-- runtime SSE stream at `GET /api/v1/events`
+Phase 2 is implemented and exposes the tenant-facing messaging surface:
+- `POST /v1/messages/send`
+- `GET /v1/events/incoming`
+- long-lived runtime event consumption via `HttpSignalRuntimeClient.consumeEvents(...)`
+- background ingestion worker started during `gateway-api` boot
+
+### `POST /v1/messages/send`
+
+Request body:
+
+```json
+{
+  "accountId": "uuid",
+  "clientMessageId": "client-msg-123",
+  "text": "hello direct",
+  "recipient": {
+    "type": "e164",
+    "e164": "+14155552671"
+  }
+}
+```
+
+Group send variant:
+
+```json
+{
+  "accountId": "uuid",
+  "clientMessageId": "client-msg-group",
+  "text": "hello group",
+  "recipient": {
+    "type": "group",
+    "groupId": "group-123"
+  }
+}
+```
+
+Success response (`202`):
+
+```json
+{
+  "messageId": "uuid",
+  "clientMessageId": "client-msg-123",
+  "status": "accepted",
+  "submittedAt": "2026-03-14T10:00:00.000Z"
+}
+```
+
+Current send-path error codes:
+- `VALIDATION_ERROR`
+- `ACCOUNT_NOT_FOUND`
+- `ACCOUNT_NOT_CONNECTED`
+- `MESSAGE_IDEMPOTENCY_CONFLICT`
+- `RUNTIME_UNAVAILABLE`
+
+Behavior notes:
+- duplicate identical requests with the same `clientMessageId` replay the original accepted response
+- duplicate `clientMessageId` with a different payload returns `409 MESSAGE_IDEMPOTENCY_CONFLICT`
+- outbound send serialization is enforced per account
+
+### `GET /v1/events/incoming`
+
+Query parameters:
+- `cursor` optional unsigned integer string
+- `limit` optional integer, default `100`, max `500`
+- `accountId` optional UUID, must belong to the authenticated tenant
+
+Success response (`200`):
+
+```json
+{
+  "events": [
+    {
+      "eventId": "evt_...",
+      "cursorSeq": "1",
+      "accountId": "uuid",
+      "receivedAt": "2026-03-14T10:00:00.000Z",
+      "type": "message_received",
+      "payload": {}
+    }
+  ],
+  "nextCursor": "1",
+  "hasMore": false
+}
+```
+
+Current event-fetch error codes:
+- `EVENT_CURSOR_INVALID`
+- `EVENT_LIMIT_INVALID`
+- `ACCOUNT_NOT_FOUND`
+
+Cursor semantics:
+- rows are returned in ascending `cursorSeq`
+- the server returns rows where `cursor_seq > cursor`
+- `nextCursor` is the last returned `cursorSeq`
+- an empty page returns the input cursor unchanged as `nextCursor`
+- replaying an older cursor is expected and safe
+- consumers must dedup by `eventId`
+- consumers must only advance stored cursor after downstream processing succeeds
+- `hasMore` only indicates that more rows remain after the current page
+
+### Phase 2 gateway smoke helper
+
+Canonical operator verification for Phase 2 lives in:
+- `AppInfo/Signal-Gateway-Phase-2-Verification-Runbook.md`
+
+For a prepared local hybrid environment, run:
+
+```bash
+cd services/gateway-api
+PHASE2_GATEWAY_BASE_URL=http://127.0.0.1:3000 \
+PHASE2_API_KEY='<seeded_api_key>' \
+PHASE2_ACCOUNT_ID='<linked_account_id>' \
+PHASE2_RUNTIME_ACCOUNT_HANDLE='<linked_account_e164>' \
+PHASE2_FAKE_RUNTIME_STATE_DIR=/tmp/signal-runtime-state \
+pnpm smoke:phase2:gateway
+```
+
+Script-only env contract:
+- `PHASE2_GATEWAY_BASE_URL` required
+- `PHASE2_API_KEY` required
+- `PHASE2_ACCOUNT_ID` required
+- `PHASE2_RUNTIME_ACCOUNT_HANDLE` required when `PHASE2_FAKE_RUNTIME_STATE_DIR` is set
+- `PHASE2_FAKE_RUNTIME_STATE_DIR` optional; when set, the helper injects one fake inbound event into the local fake runtime
+- `PHASE2_DIRECT_RECIPIENT_E164` optional, defaults to `+14155552671`
+- `PHASE2_CURSOR_LIMIT` optional, defaults to `2`
+
+The helper assumes:
+- `gateway-api` and `signal-runtime` are already running
+- the database was freshly reset for the verification flow
+- the linked account already exists
+- the local runtime state dir matches the one passed to `runtime_server.py`
+
+### Transport and reliability notes
+
+Phase 2.6 operational visibility is in place:
+- in-memory counters for send, ingest, and event-fetch paths
+- structured logs for outbound send acceptance/failure, stream reconnects, and cursor fetches
+- non-critical `ingest-stream` readiness on `/status`
 
 Current non-goals in this slice:
-- no public `POST /v1/messages/send` route yet
-- no ingestion worker started during `gateway-api` boot
-- no event persistence, normalization, or replay behavior yet
+- no `/metrics` endpoint yet
+- no Prometheus or OpenTelemetry export yet
+- no database-backed metrics/history
 
-The stream is intended for later Phase 2.3/2.4 work and does not guarantee event durability by itself.
+The counters are process-local and observable through logs and tests only in this phase.
 
-Focused transport tests:
+Focused transport/runtime tests:
 
 ```bash
 cd services/gateway-api
@@ -166,6 +300,9 @@ Phase 0 verification runbook:
 Phase 1 verification runbook:
 - `AppInfo/Signal-Gateway-Phase-1-Verification-Runbook.md`
 
+Phase 2 verification runbook:
+- `AppInfo/Signal-Gateway-Phase-2-Verification-Runbook.md`
+
 ## Environment contract
 
 Required/defaulted variables:
@@ -193,8 +330,15 @@ Optional placeholders (validated when provided):
 | `READ_ONLY_MODE` | `true` or `false` |
 | `SEND_GLOBAL_RATE_LIMIT_PER_MIN` | integer `>=1` |
 
-Additional script-only env var:
-- `SEED_TENANT_NAME` (used by `db:seed:phase1`, optional).
+Additional script-only env vars:
+- `SEED_TENANT_NAME` (used by `db:seed:phase1`, optional)
+- `PHASE2_GATEWAY_BASE_URL` (used by `pnpm smoke:phase2:gateway`)
+- `PHASE2_API_KEY` (used by `pnpm smoke:phase2:gateway`)
+- `PHASE2_ACCOUNT_ID` (used by `pnpm smoke:phase2:gateway`)
+- `PHASE2_RUNTIME_ACCOUNT_HANDLE` (used by `pnpm smoke:phase2:gateway` when fake runtime injection is enabled)
+- `PHASE2_FAKE_RUNTIME_STATE_DIR` (used by `pnpm smoke:phase2:gateway` for local hybrid runs)
+- `PHASE2_DIRECT_RECIPIENT_E164` (optional override for `pnpm smoke:phase2:gateway`)
+- `PHASE2_CURSOR_LIMIT` (optional override for `pnpm smoke:phase2:gateway`)
 
 Startup is fail-fast. If configuration is invalid, the service exits with status code `1` and prints all validation errors in one message.
 
@@ -225,6 +369,13 @@ Startup is fail-fast. If configuration is invalid, the service exits with status
         "critical": true,
         "latencyMs": 12,
         "message": "optional"
+      },
+      {
+        "name": "ingest-stream",
+        "status": "up|degraded|down|unknown",
+        "critical": false,
+        "latencyMs": 2,
+        "message": "optional"
       }
     ]
   }
@@ -238,6 +389,7 @@ HTTP behavior:
 Runtime probe policy:
 - Probe target: `GET http(s)://<SIGNAL_RUNTIME_SERVICE_NAME>.railway.internal:<SIGNAL_RUNTIME_PORT>/api/v1/check`
 - `signal-runtime` readiness check is critical.
+- `ingest-stream` readiness is non-critical and reports `degraded` while the background ingestion worker is paused, reconnecting, or startup-blocked.
 - Retry policy for each `/status` evaluation:
   - up to 3 attempts
   - exponential backoff with jitter (~100ms, then ~300ms)

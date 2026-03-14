@@ -53,6 +53,7 @@ export interface SignalRuntimeStreamEvent {
 
 export interface ConsumeEventsOptions {
   onEvent(event: SignalRuntimeStreamEvent): void | Promise<void>;
+  onConnected?(): void | Promise<void>;
   onReconnectAttempt?(input: { attempt: number; delayMs: number; error: Error }): void | Promise<void>;
   signal?: AbortSignal;
 }
@@ -403,6 +404,8 @@ export class HttpSignalRuntimeClient implements SignalRuntimeClient {
     if (response.body === null) {
       throw new Error("signal-runtime events endpoint returned no body");
     }
+
+    await options.onConnected?.();
 
     const reader = response.body.getReader();
     const decoder = new TextDecoder();

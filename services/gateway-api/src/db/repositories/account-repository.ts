@@ -110,7 +110,7 @@ export class DrizzleAccountRepository implements AccountRepository {
       .from(accounts)
       .where(sql`${accounts.externalAccountRef} is not null`)
       .groupBy(accounts.externalAccountRef)
-      .having(({ handle }) => sql`count(*) > 1`);
+      .having(() => sql`count(*) > 1`);
 
     const e164Rows = await this.db
       .select({

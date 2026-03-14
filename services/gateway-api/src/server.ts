@@ -15,6 +15,7 @@ import { InboundIngestionWorker } from "./lib/inbound-ingestion-worker.js";
 import { IncomingEventsService } from "./lib/incoming-events-service.js";
 import { LinkSessionFinishWaiter } from "./lib/link-session-finish-waiter.js";
 import { logBootstrapFailure } from "./lib/logger.js";
+import { InMemoryMetricsRegistry } from "./lib/metrics.js";
 import {
   createPostgresOutboundMessageLockRunner,
   OutboundMessageService
@@ -47,14 +48,22 @@ export async function startServer(): Promise<void> {
     baseUrl: config.signalRuntime.baseUrl,
     timeoutMs: Math.max(config.signalRuntime.timeoutMs, linkSessionTtlSeconds * 1000 + 5000)
   });
+  const metricsRegistry = new InMemoryMetricsRegistry();
   const linkSessionFinishWaiter = new LinkSessionFinishWaiter({
     runtimeClient: signalRuntimeLinkWaitClient
+  });
+  const startedIngestionWorker = new InboundIngestionWorker({
+    signalRuntimeClient,
+    accountRepository,
+    incomingEventRepository,
+    metricsRegistry
   });
   const outboundMessageService = new OutboundMessageService({
     accountRepository,
     outboundMessageRepository,
     signalRuntimeClient,
-    lockRunner: createPostgresOutboundMessageLockRunner(dbClient.db)
+    lockRunner: createPostgresOutboundMessageLockRunner(dbClient.db),
+    metricsRegistry
   });
   const incomingEventsService = new IncomingEventsService({
     accountRepository,
@@ -63,7 +72,8 @@ export async function startServer(): Promise<void> {
 
   const readinessChecks = [
     createProcessReadinessCheck(),
-    createSignalRuntimeReadinessCheck(signalRuntimeClient)
+    createSignalRuntimeReadinessCheck(signalRuntimeClient),
+    startedIngestionWorker.createReadinessCheck()
   ];
 
   const app = createApp({
@@ -86,7 +96,8 @@ export async function startServer(): Promise<void> {
         accountHealthResolver
       });
       await v1.register(v1EventsRoute, {
-        incomingEventsService
+        incomingEventsService,
+        metricsRegistry
       });
       await v1.register(v1MessagesRoute, {
         outboundMessageService
@@ -100,13 +111,8 @@ export async function startServer(): Promise<void> {
       });
     }
   });
-
-  const startedIngestionWorker = new InboundIngestionWorker({
-    signalRuntimeClient,
-    accountRepository,
-    incomingEventRepository,
-    logger: app.log
-  });
+  startedIngestionWorker.setLogger(app.log);
+  outboundMessageService.setLogger(app.log);
 
   app.addHook("onClose", async () => {
     await startedIngestionWorker.stop();
@@ -115,6 +121,7 @@ export async function startServer(): Promise<void> {
 
   try {
     if (config.ingestPause === true) {
+      startedIngestionWorker.markPaused();
       app.log.info({ event: "ingest.start_paused" }, "Inbound ingestion startup is paused by configuration.");
     } else {
       await startedIngestionWorker.start();

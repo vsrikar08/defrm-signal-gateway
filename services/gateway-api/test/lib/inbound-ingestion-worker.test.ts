@@ -13,6 +13,51 @@ import type { Account, IncomingEvent } from "../../src/db/schema.js";
 import { InboundIngestionWorker } from "../../src/lib/inbound-ingestion-worker.js";
 
 describe("InboundIngestionWorker", () => {
+  it("tracks readiness status across connect, reconnect, and reconnect recovery", async () => {
+    const runtimeClient = new ControllableRuntimeClient();
+    const worker = new InboundIngestionWorker({
+      signalRuntimeClient: runtimeClient,
+      accountRepository: new InMemoryAccountRepository(),
+      incomingEventRepository: new InMemoryIncomingEventRepository(),
+      logger: createLogger()
+    });
+
+    await worker.start();
+    expect(worker.getStatusSnapshot()).toEqual({
+      status: "connecting",
+      lastConnectedAt: null,
+      lastErrorMessage: "Waiting for ingest stream connection."
+    });
+
+    await runtimeClient.emitConnected();
+    const connectedSnapshot = worker.getStatusSnapshot();
+    expect(connectedSnapshot.status).toBe("connected");
+    expect(connectedSnapshot.lastConnectedAt).toBeInstanceOf(Date);
+    expect(connectedSnapshot.lastErrorMessage).toBeUndefined();
+
+    await runtimeClient.emitReconnectAttempt({
+      attempt: 1,
+      delayMs: 500,
+      error: new Error("stream disconnected")
+    });
+
+    expect(worker.getStatusSnapshot()).toEqual({
+      status: "degraded",
+      lastConnectedAt: connectedSnapshot.lastConnectedAt,
+      lastErrorMessage: "stream disconnected",
+      lastReconnectAttempt: {
+        attempt: 1,
+        delayMs: 500,
+        at: expect.any(Date)
+      }
+    });
+
+    await runtimeClient.emitConnected();
+    expect(worker.getStatusSnapshot().status).toBe("connected");
+
+    await worker.stop();
+  });
+
   it("deduplicates repeated runtime deliveries", async () => {
     const accountRepository = new InMemoryAccountRepository();
     const incomingEventRepository = new InMemoryIncomingEventRepository();
@@ -134,6 +179,7 @@ describe("InboundIngestionWorker", () => {
 class ControllableRuntimeClient implements SignalRuntimeClient {
   readonly consumeEvents = vi.fn<SignalRuntimeClient["consumeEvents"]>((options) => {
     this.onEvent = options.onEvent;
+    this.onConnected = options.onConnected;
     this.onReconnectAttempt = options.onReconnectAttempt;
     let resolveDone: (() => void) | undefined;
     const done = new Promise<void>((resolve) => {
@@ -151,6 +197,7 @@ class ControllableRuntimeClient implements SignalRuntimeClient {
   });
 
   private onEvent: ((event: SignalRuntimeStreamEvent) => void | Promise<void>) | undefined;
+  private onConnected: (() => void | Promise<void>) | undefined;
   private onReconnectAttempt:
     | ((input: { attempt: number; delayMs: number; error: Error }) => void | Promise<void>)
     | undefined;
@@ -178,6 +225,14 @@ class ControllableRuntimeClient implements SignalRuntimeClient {
 
   async emit(event: SignalRuntimeStreamEvent): Promise<void> {
     await this.onEvent?.(event);
+  }
+
+  async emitConnected(): Promise<void> {
+    await this.onConnected?.();
+  }
+
+  async emitReconnectAttempt(input: { attempt: number; delayMs: number; error: Error }): Promise<void> {
+    await this.onReconnectAttempt?.(input);
   }
 }
 

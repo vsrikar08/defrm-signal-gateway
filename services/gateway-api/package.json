@@ -19,7 +19,8 @@
     "db:rollback:phase1": "tsx src/scripts/rollback-phase1.ts",
     "db:rollback:phase2": "tsx src/scripts/rollback-phase2.ts",
     "db:seed:phase1": "tsx src/scripts/seed-phase1.ts",
-    "db:smoke:phase2": "tsx src/scripts/smoke-phase2.ts"
+    "db:smoke:phase2": "tsx src/scripts/smoke-phase2.ts",
+    "smoke:phase2:gateway": "tsx src/scripts/smoke-phase2-gateway.ts"
   },
   "dependencies": {
     "drizzle-orm": "^0.45.1",

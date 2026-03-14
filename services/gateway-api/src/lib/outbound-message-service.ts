@@ -1,4 +1,5 @@
 import { sql } from "drizzle-orm";
+import type { FastifyBaseLogger } from "fastify";
 
 import {
   SignalRuntimeRpcError,
@@ -9,6 +10,7 @@ import type { GatewayDb } from "../db/client.js";
 import { DrizzleOutboundMessageRepository } from "../db/repositories/outbound-message-repository.js";
 import type { AccountRepository, OutboundMessageRepository } from "../db/repositories/contracts.js";
 import type { OutboundMessage } from "../db/schema.js";
+import type { InMemoryMetricsRegistry } from "./metrics.js";
 
 export interface SendTextRequest {
   tenantId: string;
@@ -37,6 +39,8 @@ interface OutboundMessageServiceOptions {
   outboundMessageRepository: OutboundMessageRepository;
   signalRuntimeClient: SignalRuntimeClient;
   lockRunner: OutboundMessageLockRunner;
+  logger?: FastifyBaseLogger;
+  metricsRegistry?: InMemoryMetricsRegistry;
 }
 
 export class OutboundMessageAccountNotFoundError extends Error {
@@ -72,12 +76,20 @@ export class OutboundMessageService {
   private readonly outboundMessageRepository: OutboundMessageRepository;
   private readonly signalRuntimeClient: SignalRuntimeClient;
   private readonly lockRunner: OutboundMessageLockRunner;
+  private logger: FastifyBaseLogger | undefined;
+  private readonly metricsRegistry: InMemoryMetricsRegistry | undefined;
 
   constructor(options: OutboundMessageServiceOptions) {
     this.accountRepository = options.accountRepository;
     this.outboundMessageRepository = options.outboundMessageRepository;
     this.signalRuntimeClient = options.signalRuntimeClient;
     this.lockRunner = options.lockRunner;
+    this.logger = options.logger;
+    this.metricsRegistry = options.metricsRegistry;
+  }
+
+  setLogger(logger: FastifyBaseLogger): void {
+    this.logger = logger;
   }
 
   async sendText(input: SendTextRequest): Promise<AcceptedSendResult> {
@@ -121,6 +133,18 @@ export class OutboundMessageService {
             recipient: input.recipient
           });
         } catch (error) {
+          this.metricsRegistry?.increment("send.runtime_failed");
+          this.logger?.error(
+            {
+              event: "send.runtime_failed",
+              tenantId: input.tenantId,
+              accountId: input.accountId,
+              clientMessageId: input.clientMessageId,
+              recipientType: input.recipient.type,
+              err: error
+            },
+            "Outbound send failed because the signal runtime was unavailable."
+          );
           if (error instanceof SignalRuntimeRpcError) {
             throw new OutboundMessageRuntimeUnavailableError("Signal runtime unavailable.", { cause: error });
           }
@@ -140,6 +164,19 @@ export class OutboundMessageService {
           runtimeTimestampMs: runtimeResult.runtimeTimestampMs ?? null
         });
 
+        this.metricsRegistry?.increment("send.accepted");
+        this.logger?.info(
+          {
+            event: "send.accepted",
+            tenantId: input.tenantId,
+            accountId: input.accountId,
+            clientMessageId: input.clientMessageId,
+            recipientType: input.recipient.type,
+            messageId: created.id,
+            runtimeReceipt: created.runtimeReceipt
+          },
+          "Outbound send accepted."
+        );
         return toAcceptedSendResult(created);
       }
     );
@@ -150,7 +187,22 @@ export class OutboundMessageService {
       throw new OutboundMessageIdempotencyConflictError();
     }
 
+    this.logIdempotentReplay(existing, input);
     return toAcceptedSendResult(existing);
+  }
+
+  private logIdempotentReplay(existing: OutboundMessage, input: SendTextRequest): void {
+    this.logger?.info(
+      {
+        event: "send.idempotent_replay",
+        tenantId: input.tenantId,
+        accountId: existing.accountId,
+        clientMessageId: input.clientMessageId,
+        recipientType: existing.recipientType,
+        messageId: existing.id
+      },
+      "Outbound send returned an existing accepted message."
+    );
   }
 }
 
