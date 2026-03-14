@@ -282,6 +282,81 @@ Expected:
 - HTTP `422`
 - `error.code = "VALIDATION_ERROR"`.
 
+## Link session complete endpoint (Phase 1.4)
+
+`POST /v1/link-sessions/:id/complete`
+
+Auth:
+- `Authorization: Bearer <tenant_api_key>`
+
+Request body:
+
+```json
+{
+  "deviceName": "Gateway Device"
+}
+```
+
+Success response (`200`):
+
+```json
+{
+  "accountId": "uuid",
+  "e164": "+14155552671",
+  "status": "connected"
+}
+```
+
+Error envelope:
+
+```json
+{
+  "error": {
+    "code": "VALIDATION_ERROR|RUNTIME_UNAVAILABLE|LINK_SESSION_NOT_FOUND|LINK_SESSION_EXPIRED|LINK_SESSION_NOT_PENDING",
+    "message": "string",
+    "requestId": "uuid"
+  }
+}
+```
+
+Phase 1.4 behavior:
+- session must exist and belong to authenticated tenant (`404` otherwise).
+- `pending` sessions are completable until `expiresAt`.
+- completion after expiry marks session `expired` and returns `409 LINK_SESSION_EXPIRED`.
+- non-pending states (`superseded`, `failed`, `expired`) return `409 LINK_SESSION_NOT_PENDING`.
+- repeated completion for an already `completed` session is idempotent and returns existing account payload.
+- if a completed session has missing account row drift, gateway re-runs `finishLink` and recovers account linkage.
+
+## Phase 1.4 smoke checks
+
+1. Successful complete (use `linkSessionId` from Phase 1.3 create response):
+
+```bash
+curl -sS -i \
+  -X POST "http://127.0.0.1:3000/v1/link-sessions/<linkSessionId>/complete" \
+  -H "Authorization: Bearer <seeded_api_key>" \
+  -H "Content-Type: application/json" \
+  -d '{"deviceName":"Gateway Device"}'
+```
+
+Expected:
+- HTTP `200`
+- body includes `accountId`, `e164`, `status: "connected"`.
+
+2. Repeat complete call is idempotent:
+
+```bash
+curl -sS -i \
+  -X POST "http://127.0.0.1:3000/v1/link-sessions/<linkSessionId>/complete" \
+  -H "Authorization: Bearer <seeded_api_key>" \
+  -H "Content-Type: application/json" \
+  -d '{"deviceName":"Gateway Device"}'
+```
+
+Expected:
+- HTTP `200`
+- returns the same logical account linkage (idempotent outcome).
+
 ## Logging baseline
 
 - Structured JSON logs via Fastify/Pino.

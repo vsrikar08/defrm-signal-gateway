@@ -1,4 +1,9 @@
-export type ApiErrorCode = "VALIDATION_ERROR" | "RUNTIME_UNAVAILABLE";
+export type ApiErrorCode =
+  | "VALIDATION_ERROR"
+  | "RUNTIME_UNAVAILABLE"
+  | "LINK_SESSION_NOT_FOUND"
+  | "LINK_SESSION_EXPIRED"
+  | "LINK_SESSION_NOT_PENDING";
 
 export class ApiError extends Error {
   readonly code: ApiErrorCode;
