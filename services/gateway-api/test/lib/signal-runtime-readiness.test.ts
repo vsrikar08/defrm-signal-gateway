@@ -1,11 +1,11 @@
 import { describe, expect, it } from "vitest";
 
-import type { SignalRuntimeClient } from "../../src/clients/signal-runtime-client.js";
+import type { SignalRuntimeHealthClient } from "../../src/clients/signal-runtime-client.js";
 import { createSignalRuntimeReadinessCheck } from "../../src/lib/signal-runtime-readiness.js";
 
 describe("createSignalRuntimeReadinessCheck", () => {
   it("returns an up dependency check when runtime health succeeds", async () => {
-    const client: SignalRuntimeClient = {
+    const client: SignalRuntimeHealthClient = {
       check: async () => ({ ok: true, latencyMs: 12 })
     };
 
@@ -18,7 +18,7 @@ describe("createSignalRuntimeReadinessCheck", () => {
   });
 
   it("returns down with error message when runtime health fails", async () => {
-    const client: SignalRuntimeClient = {
+    const client: SignalRuntimeHealthClient = {
       check: async () => {
         throw new Error("runtime timeout");
       }
