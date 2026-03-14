@@ -5,11 +5,13 @@ import { createDbClient } from "./db/client.js";
 import {
   DrizzleAccountRepository,
   DrizzleApiKeyRepository,
+  DrizzleIncomingEventRepository,
   DrizzleLinkSessionRepository,
   DrizzleOutboundMessageRepository
 } from "./db/repositories/index.js";
 import { ApiKeyAuthenticator } from "./http/auth/api-key-authenticator.js";
 import { AccountHealthResolver } from "./lib/account-health-resolver.js";
+import { InboundIngestionWorker } from "./lib/inbound-ingestion-worker.js";
 import { LinkSessionFinishWaiter } from "./lib/link-session-finish-waiter.js";
 import { logBootstrapFailure } from "./lib/logger.js";
 import {
@@ -29,6 +31,7 @@ export async function startServer(): Promise<void> {
   const linkSessionRepository = new DrizzleLinkSessionRepository(dbClient.db);
   const accountRepository = new DrizzleAccountRepository(dbClient.db);
   const outboundMessageRepository = new DrizzleOutboundMessageRepository(dbClient.db);
+  const incomingEventRepository = new DrizzleIncomingEventRepository(dbClient.db);
   const apiKeyAuthenticator = new ApiKeyAuthenticator({
     apiKeyRepository,
     ...(config.apiKeyPepper === undefined ? {} : { apiKeyPepper: config.apiKeyPepper })
@@ -89,14 +92,29 @@ export async function startServer(): Promise<void> {
     }
   });
 
+  const startedIngestionWorker = new InboundIngestionWorker({
+    signalRuntimeClient,
+    accountRepository,
+    incomingEventRepository,
+    logger: app.log
+  });
+
   app.addHook("onClose", async () => {
+    await startedIngestionWorker.stop();
     await dbClient.close();
   });
 
   try {
+    if (config.ingestPause === true) {
+      app.log.info({ event: "ingest.start_paused" }, "Inbound ingestion startup is paused by configuration.");
+    } else {
+      await startedIngestionWorker.start();
+    }
+
     await app.listen({ host: "0.0.0.0", port: config.port });
     app.log.info({ port: config.port }, "gateway-api listening");
   } catch (error) {
+    await startedIngestionWorker.stop();
     await dbClient.close();
     throw error;
   }

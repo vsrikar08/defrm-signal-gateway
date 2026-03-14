@@ -746,6 +746,27 @@ class InMemoryAccountRepository implements AccountRepository {
     );
   }
 
+  async findUniqueByRuntimeAccountHandle(handle: string): Promise<Account | null> {
+    const byExternal = this.accounts.filter((account) => account.externalAccountRef === handle);
+    if (byExternal.length > 1) {
+      throw new Error(`Multiple accounts matched runtime account handle ${handle}`);
+    }
+    if (byExternal.length === 1) {
+      return byExternal[0]!;
+    }
+
+    const byE164 = this.accounts.filter((account) => account.e164 === handle);
+    if (byE164.length > 1) {
+      throw new Error(`Multiple accounts matched runtime account handle ${handle}`);
+    }
+
+    return byE164[0] ?? null;
+  }
+
+  async listDuplicateRuntimeAccountHandles(): Promise<string[]> {
+    return [];
+  }
+
   async listByTenant(tenantId: string): Promise<Account[]> {
     return this.accounts
       .filter((account) => account.tenantId === tenantId)

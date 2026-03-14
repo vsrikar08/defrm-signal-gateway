@@ -71,6 +71,8 @@ export interface AccountRepository {
   findByTenantAndId(tenantId: string, accountId: string): Promise<Account | null>;
   findByTenantAndE164(tenantId: string, e164: string): Promise<Account | null>;
   findByTenantAndLinkSessionId(tenantId: string, linkSessionId: string): Promise<Account | null>;
+  findUniqueByRuntimeAccountHandle(handle: string): Promise<Account | null>;
+  listDuplicateRuntimeAccountHandles(): Promise<string[]>;
   listByTenant(tenantId: string): Promise<Account[]>;
   updateHealthSnapshot(input: {
     accountId: string;
@@ -119,6 +121,7 @@ export interface ListIncomingEventsByCursorInput {
 
 export interface IncomingEventRepository {
   create(input: CreateIncomingEventInput): Promise<IncomingEvent>;
+  insertIfAbsent(input: CreateIncomingEventInput): Promise<IncomingEvent | null>;
   findByTenantAndEventId(tenantId: string, eventId: string): Promise<IncomingEvent | null>;
   listByCursor(input: ListIncomingEventsByCursorInput): Promise<IncomingEvent[]>;
 }

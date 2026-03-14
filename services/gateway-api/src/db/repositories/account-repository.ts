@@ -1,4 +1,4 @@
-import { and, asc, eq } from "drizzle-orm";
+import { and, asc, eq, or, sql } from "drizzle-orm";
 
 import type { GatewayDbExecutor } from "../client.js";
 import { accounts, type Account } from "../schema.js";
@@ -76,6 +76,61 @@ export class DrizzleAccountRepository implements AccountRepository {
       .limit(1);
 
     return rows[0] ?? null;
+  }
+
+  async findUniqueByRuntimeAccountHandle(handle: string): Promise<Account | null> {
+    const normalizedHandle = handle.trim();
+    if (normalizedHandle.length === 0) {
+      return null;
+    }
+
+    const rows = await this.db
+      .select()
+      .from(accounts)
+      .where(or(eq(accounts.externalAccountRef, normalizedHandle), eq(accounts.e164, normalizedHandle)))
+      .orderBy(sql`case when ${accounts.externalAccountRef} = ${normalizedHandle} then 0 else 1 end`, asc(accounts.createdAt))
+      .limit(2);
+
+    if (rows.length === 0) {
+      return null;
+    }
+
+    if (rows.length > 1) {
+      throw new Error(`Multiple accounts matched runtime account handle ${normalizedHandle}`);
+    }
+
+    return rows[0]!;
+  }
+
+  async listDuplicateRuntimeAccountHandles(): Promise<string[]> {
+    const externalHandleRows = await this.db
+      .select({
+        handle: accounts.externalAccountRef
+      })
+      .from(accounts)
+      .where(sql`${accounts.externalAccountRef} is not null`)
+      .groupBy(accounts.externalAccountRef)
+      .having(({ handle }) => sql`count(*) > 1`);
+
+    const e164Rows = await this.db
+      .select({
+        handle: accounts.e164
+      })
+      .from(accounts)
+      .groupBy(accounts.e164)
+      .having(() => sql`count(*) > 1`);
+
+    const duplicates = new Set<string>();
+    for (const row of externalHandleRows) {
+      if (row.handle !== null) {
+        duplicates.add(row.handle);
+      }
+    }
+    for (const row of e164Rows) {
+      duplicates.add(row.handle);
+    }
+
+    return [...duplicates].sort();
   }
 
   async listByTenant(tenantId: string): Promise<Account[]> {

@@ -292,6 +292,8 @@ function createNoopAccountRepository(): AccountRepository {
     findByTenantAndId: async () => null,
     findByTenantAndE164: async () => null,
     findByTenantAndLinkSessionId: async () => null,
+    findUniqueByRuntimeAccountHandle: async () => null,
+    listDuplicateRuntimeAccountHandles: async () => [],
     listByTenant: async () => [],
     updateHealthSnapshot: async () => null
   };
