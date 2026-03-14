@@ -289,6 +289,7 @@ function createNoopAccountRepository(): AccountRepository {
     upsertLinkedAccount: async () => {
       throw new Error("not implemented in tests");
     },
+    findByTenantAndId: async () => null,
     findByTenantAndE164: async () => null,
     findByTenantAndLinkSessionId: async () => null,
     listByTenant: async () => [],

@@ -326,6 +326,10 @@ class InMemoryAccountRepository implements AccountRepository {
     throw new Error("not implemented in accounts tests");
   }
 
+  async findByTenantAndId(tenantId: string, accountId: string): Promise<Account | null> {
+    return this.accounts.find((account) => account.tenantId === tenantId && account.id === accountId) ?? null;
+  }
+
   async findByTenantAndE164(tenantId: string, e164: string): Promise<Account | null> {
     return this.accounts.find((account) => account.tenantId === tenantId && account.e164 === e164) ?? null;
   }

@@ -1,11 +1,11 @@
 import { and, eq } from "drizzle-orm";
 
-import type { GatewayDb } from "../client.js";
+import type { GatewayDbExecutor } from "../client.js";
 import { outboundMessages, type OutboundMessage } from "../schema.js";
 import type { CreateOutboundMessageInput, OutboundMessageRepository } from "./contracts.js";
 
 export class DrizzleOutboundMessageRepository implements OutboundMessageRepository {
-  constructor(private readonly db: GatewayDb) {}
+  constructor(private readonly db: GatewayDbExecutor) {}
 
   async create(input: CreateOutboundMessageInput): Promise<OutboundMessage> {
     const rows = await this.db

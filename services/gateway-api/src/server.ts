@@ -2,15 +2,25 @@ import { createApp } from "./app.js";
 import { HttpSignalRuntimeClient } from "./clients/signal-runtime-client.js";
 import { ConfigValidationError, loadAppConfig } from "./config/app-config.js";
 import { createDbClient } from "./db/client.js";
-import { DrizzleAccountRepository, DrizzleApiKeyRepository, DrizzleLinkSessionRepository } from "./db/repositories/index.js";
+import {
+  DrizzleAccountRepository,
+  DrizzleApiKeyRepository,
+  DrizzleLinkSessionRepository,
+  DrizzleOutboundMessageRepository
+} from "./db/repositories/index.js";
 import { ApiKeyAuthenticator } from "./http/auth/api-key-authenticator.js";
 import { AccountHealthResolver } from "./lib/account-health-resolver.js";
 import { LinkSessionFinishWaiter } from "./lib/link-session-finish-waiter.js";
 import { logBootstrapFailure } from "./lib/logger.js";
+import {
+  createPostgresOutboundMessageLockRunner,
+  OutboundMessageService
+} from "./lib/outbound-message-service.js";
 import { createProcessReadinessCheck } from "./lib/readiness.js";
 import { createSignalRuntimeReadinessCheck } from "./lib/signal-runtime-readiness.js";
 import v1AccountsRoute from "./routes/v1-accounts.js";
 import v1LinkSessionsRoute from "./routes/v1-link-sessions.js";
+import v1MessagesRoute from "./routes/v1-messages.js";
 
 export async function startServer(): Promise<void> {
   const config = loadAppConfig(process.env);
@@ -18,6 +28,7 @@ export async function startServer(): Promise<void> {
   const apiKeyRepository = new DrizzleApiKeyRepository(dbClient.db);
   const linkSessionRepository = new DrizzleLinkSessionRepository(dbClient.db);
   const accountRepository = new DrizzleAccountRepository(dbClient.db);
+  const outboundMessageRepository = new DrizzleOutboundMessageRepository(dbClient.db);
   const apiKeyAuthenticator = new ApiKeyAuthenticator({
     apiKeyRepository,
     ...(config.apiKeyPepper === undefined ? {} : { apiKeyPepper: config.apiKeyPepper })
@@ -33,6 +44,12 @@ export async function startServer(): Promise<void> {
   });
   const linkSessionFinishWaiter = new LinkSessionFinishWaiter({
     runtimeClient: signalRuntimeLinkWaitClient
+  });
+  const outboundMessageService = new OutboundMessageService({
+    accountRepository,
+    outboundMessageRepository,
+    signalRuntimeClient,
+    lockRunner: createPostgresOutboundMessageLockRunner(dbClient.db)
   });
 
   const readinessChecks = [
@@ -58,6 +75,9 @@ export async function startServer(): Promise<void> {
       await v1.register(v1AccountsRoute, {
         accountRepository,
         accountHealthResolver
+      });
+      await v1.register(v1MessagesRoute, {
+        outboundMessageService
       });
       await v1.register(v1LinkSessionsRoute, {
         linkSessionRepository,
