@@ -20,6 +20,33 @@ pnpm --filter gateway-api test
 pnpm --filter gateway-api build
 ```
 
+## Railway deployment baseline (Phase 0.5)
+
+This service is deployed from source with Railpack.
+
+Service-level Railway settings:
+- Service name: `gateway-api` (locked for internal hostname conventions)
+- Root directory: `services/gateway-api`
+- Builder: `RAILPACK`
+- Config-as-code file: `services/gateway-api/railway.toml`
+- Healthcheck path: `/status`
+
+Required Railway environment values:
+
+| Variable | Value |
+| --- | --- |
+| `NODE_ENV` | `production` |
+| `DATABASE_URL` | `${{Postgres.DATABASE_URL}}` (or your staging Postgres service reference) |
+| `SIGNAL_RUNTIME_SERVICE_NAME` | `signal-runtime` |
+| `SIGNAL_RUNTIME_PROTOCOL` | `http` |
+| `SIGNAL_RUNTIME_PORT` | `8080` |
+| `SIGNAL_RUNTIME_TIMEOUT_MS` | `5000` |
+
+Notes:
+- Do not set builder mode to `DOCKERFILE` unless a real Dockerfile is added and intentionally maintained.
+- Keep service names stable so `signal-runtime.railway.internal` resolution matches the current gateway config.
+- `PORT` is assigned by Railway at runtime and is read automatically by this service.
+
 ## Environment contract
 
 Required/defaulted variables:
@@ -32,12 +59,12 @@ Required/defaulted variables:
 | `SIGNAL_RUNTIME_PROTOCOL` | `http` | `http` or `https` |
 | `SIGNAL_RUNTIME_PORT` | `8080` | integer `1..65535` |
 | `SIGNAL_RUNTIME_TIMEOUT_MS` | `5000` | integer `100..30000` |
+| `DATABASE_URL` | _required_ | valid `postgres://` or `postgresql://` URL |
 
 Optional placeholders (validated when provided):
 
 | Variable | Validation |
 | --- | --- |
-| `DATABASE_URL` | valid `postgres://` or `postgresql://` URL |
 | `API_KEY_PEPPER` | non-empty string |
 | `LINK_SESSION_TTL_SECONDS` | integer `60..3600` |
 | `ACCOUNT_HEALTH_CACHE_TTL_SECONDS` | integer `5..300` |

@@ -35,7 +35,7 @@ Reference:
 
 ### Option A: API on Railpack + Signal Runtime on Dedicated Service (Recommended)
 - `gateway-api` service: deployed from source using Railway Railpack (Node/TypeScript).
-- `signal-runtime` service: runs `signal-cli` daemon (from Docker image or custom runtime service).
+- `signal-runtime` service: runs `signal-cli` daemon from a dedicated container image service (Phase 0.5 baseline: `ghcr.io/asamk/signal-cli:latest`).
 - Internal communication via Railway private networking.
 - Shared persistent storage only where signal account state lives (signal-runtime side).
 
@@ -229,6 +229,7 @@ As of March 2026:
 - Railway default builder is Railpack.
 - Dockerfile remains supported and auto-selected when present.
 - Nixpacks is marked deprecated for new work.
+- signal-cli upstream latest release is `v0.14.0` (published March 1, 2026); GHCR semver tags can lag release tags, so runtime image tags/digests should be reviewed during upgrade windows.
 
 References:
 - https://docs.railway.com/reference/config-as-code
