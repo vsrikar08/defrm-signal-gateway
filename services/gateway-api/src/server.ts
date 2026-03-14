@@ -1,12 +1,26 @@
 import { createApp } from "./app.js";
+import { HttpSignalRuntimeClient } from "./clients/signal-runtime-client.js";
 import { ConfigValidationError, loadAppConfig } from "./config/app-config.js";
 import { logBootstrapFailure } from "./lib/logger.js";
+import { createProcessReadinessCheck } from "./lib/readiness.js";
+import { createSignalRuntimeReadinessCheck } from "./lib/signal-runtime-readiness.js";
 
 export async function startServer(): Promise<void> {
   const config = loadAppConfig(process.env);
+  const signalRuntimeClient = new HttpSignalRuntimeClient({
+    baseUrl: config.signalRuntime.baseUrl,
+    timeoutMs: config.signalRuntime.timeoutMs
+  });
+
+  const readinessChecks = [
+    createProcessReadinessCheck(),
+    createSignalRuntimeReadinessCheck(signalRuntimeClient)
+  ];
+
   const app = createApp({
     serviceName: config.serviceName,
-    nodeEnv: config.nodeEnv
+    nodeEnv: config.nodeEnv,
+    readinessChecks
   });
 
   await app.listen({ host: "0.0.0.0", port: config.port });

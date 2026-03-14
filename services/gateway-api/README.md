@@ -69,6 +69,13 @@ Startup is fail-fast. If configuration is invalid, the service exits with status
         "critical": true,
         "latencyMs": 1,
         "message": "optional"
+      },
+      {
+        "name": "signal-runtime",
+        "status": "up|degraded|down|unknown",
+        "critical": true,
+        "latencyMs": 12,
+        "message": "optional"
       }
     ]
   }
@@ -78,6 +85,14 @@ Startup is fail-fast. If configuration is invalid, the service exits with status
 HTTP behavior:
 - `200` when readiness is `ready` or `degraded`
 - `503` when readiness is `unready`
+
+Runtime probe policy:
+- Probe target: `GET http(s)://<SIGNAL_RUNTIME_SERVICE_NAME>.railway.internal:<SIGNAL_RUNTIME_PORT>/api/v1/check`
+- `signal-runtime` readiness check is critical.
+- Retry policy for each `/status` evaluation:
+  - up to 3 attempts
+  - exponential backoff with jitter (~100ms, then ~300ms)
+  - per-attempt timeout derived from `SIGNAL_RUNTIME_TIMEOUT_MS` (minimum `250ms`)
 
 ## Request ID policy
 
