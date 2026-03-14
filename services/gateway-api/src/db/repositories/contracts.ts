@@ -1,0 +1,55 @@
+import type { Account, ApiKey, LinkSession, Tenant } from "../schema.js";
+
+export type ApiKeyStatus = "active" | "revoked";
+export type LinkSessionStatus = "pending" | "completed" | "expired" | "failed" | "superseded";
+export type AccountHealthState = "connected" | "degraded" | "relink_required";
+
+export interface CreateTenantInput {
+  name: string;
+}
+
+export interface TenantRepository {
+  create(input: CreateTenantInput): Promise<Tenant>;
+  findById(id: string): Promise<Tenant | null>;
+}
+
+export interface CreateApiKeyInput {
+  tenantId: string;
+  keyPrefix: string;
+  keyHash: string;
+  status?: ApiKeyStatus;
+}
+
+export interface ApiKeyRepository {
+  create(input: CreateApiKeyInput): Promise<ApiKey>;
+  findByTenantAndPrefix(tenantId: string, keyPrefix: string): Promise<ApiKey | null>;
+}
+
+export interface CreateLinkSessionInput {
+  tenantId: string;
+  status: LinkSessionStatus;
+  deviceName: string;
+  deviceLinkUri: string;
+  expiresAt: Date;
+  completedAt?: Date | null;
+  failureReason?: string | null;
+}
+
+export interface LinkSessionRepository {
+  create(input: CreateLinkSessionInput): Promise<LinkSession>;
+  findById(id: string): Promise<LinkSession | null>;
+}
+
+export interface CreateAccountInput {
+  tenantId: string;
+  e164: string;
+  externalAccountRef?: string | null;
+  linkSessionId?: string | null;
+  healthState?: AccountHealthState;
+}
+
+export interface AccountRepository {
+  create(input: CreateAccountInput): Promise<Account>;
+  findByTenantAndE164(tenantId: string, e164: string): Promise<Account | null>;
+  listByTenant(tenantId: string): Promise<Account[]>;
+}

@@ -1,0 +1,13 @@
+{
+  "version": "7",
+  "dialect": "postgresql",
+  "entries": [
+    {
+      "idx": 0,
+      "version": "7",
+      "when": 1772641895186,
+      "tag": "0000_young_next_avengers",
+      "breakpoints": true
+    }
+  ]
+}

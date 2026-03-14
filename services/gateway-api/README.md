@@ -20,6 +20,52 @@ pnpm --filter gateway-api test
 pnpm --filter gateway-api build
 ```
 
+## Database migrations (Phase 1.1)
+
+Drizzle schema and migrations are in:
+- `services/gateway-api/src/db/schema.ts`
+- `services/gateway-api/drizzle/`
+
+Generate a new migration from schema changes:
+
+```bash
+cd services/gateway-api
+DATABASE_URL=postgresql://postgres:password@localhost:5432/signal_gateway pnpm db:generate
+```
+
+Apply migrations:
+
+```bash
+cd services/gateway-api
+DATABASE_URL=postgresql://postgres:password@localhost:5432/signal_gateway pnpm db:migrate
+```
+
+Rollback helper for Phase 1 local smoke/reset:
+
+```bash
+cd services/gateway-api
+DATABASE_URL=postgresql://postgres:password@localhost:5432/signal_gateway pnpm db:rollback:phase1
+```
+
+## Phase 1 seed utility
+
+Create one tenant + one active API key:
+
+```bash
+cd services/gateway-api
+DATABASE_URL=postgresql://postgres:password@localhost:5432/signal_gateway \
+API_KEY_PEPPER=change-me \
+SEED_TENANT_NAME="Local Test Tenant" \
+pnpm db:seed:phase1
+```
+
+Output includes:
+- `tenantId`
+- `apiKeyId`
+- raw `apiKey` (`sgk_live_<prefix>_<secret>`)
+
+The raw API key is only printed by the seed command; store it when generated.
+
 ## Railway deployment baseline (Phase 0.5)
 
 This service is deployed from source with Railpack.
@@ -47,6 +93,9 @@ Notes:
 - Keep service names stable so `signal-runtime.railway.internal` resolution matches the current gateway config.
 - `PORT` is assigned by Railway at runtime and is read automatically by this service.
 
+Phase 0 verification runbook:
+- `AppInfo/Signal-Gateway-Phase-0-Verification-Runbook.md`
+
 ## Environment contract
 
 Required/defaulted variables:
@@ -73,6 +122,9 @@ Optional placeholders (validated when provided):
 | `INGEST_PAUSE` | `true` or `false` |
 | `READ_ONLY_MODE` | `true` or `false` |
 | `SEND_GLOBAL_RATE_LIMIT_PER_MIN` | integer `>=1` |
+
+Additional script-only env var:
+- `SEED_TENANT_NAME` (used by `db:seed:phase1`, optional).
 
 Startup is fail-fast. If configuration is invalid, the service exits with status code `1` and prints all validation errors in one message.
 

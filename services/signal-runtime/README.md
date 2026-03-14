@@ -73,6 +73,9 @@ The container image entrypoint already executes `signal-cli --config=/var/lib/si
 
 ## Smoke checks
 
+Canonical smoke/evidence workflow:
+- `AppInfo/Signal-Gateway-Phase-0-Verification-Runbook.md`
+
 From within `signal-runtime`:
 
 ```bash

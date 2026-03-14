@@ -146,6 +146,7 @@ Scope:
 
 Deliverables:
 - `AppInfo` Phase 0 verification section with copy-paste commands.
+- Dedicated runbook: `AppInfo/Signal-Gateway-Phase-0-Verification-Runbook.md`.
 - Agent handoff notes for Phase 1 prerequisites.
 
 Acceptance:
